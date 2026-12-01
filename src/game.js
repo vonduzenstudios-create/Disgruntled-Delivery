@@ -9,6 +9,7 @@ import { PackageSystem, randomPackageType } from './entities/packages.js';
 import { Pedestrians } from './entities/pedestrians.js';
 import { Traffic } from './entities/traffic.js';
 import { Particles, Popups } from './fx.js';
+import { pickTarget, AIM } from './aim.js';
 import { HUD } from './ui/hud.js';
 import { newStats, Combo } from './scoring.js';
 import { skyTexture, brokenWindowTexture } from './assets/textures.js';
@@ -138,11 +139,11 @@ export class Game {
     this.state = 'playing';
     this.stats.startTime = performance.now();
     this.hud.show(true);
-    this.hud.setHint('Flick the mouse to throw. Harder flick = farther throw.');
+    this.hud.setHint('Swipe left or right to throw (or Q / E). Auto-aim picks the target.');
     startEngine();
   }
 
-  // ── input: press, drag/flick, release ──────────────────────────────────────
+  // ── input: swipe left/right to throw; auto-aim picks the target ─────────────
   setupInput() {
     const c = this.canvas;
     this.aim = null;
@@ -162,54 +163,55 @@ export class Game {
       if (!this.aim) return;
       const a = this.aim;
       this.aim = null;
-      this.dots.visible = false; this.ring.visible = false;
+      this.hidePreview();
       const now = performance.now();
       a.samples.push({ t: now, x: e.clientX, y: e.clientY });
-      // flick velocity over the last ~90ms
-      const recent = a.samples.filter((p) => now - p.t < 90);
+      // use the last ~120ms of motion if it was a real flick, else the whole drag
+      const recent = a.samples.filter((p) => now - p.t < 120);
       const first = recent[0] || a.samples[0];
       const last = a.samples[a.samples.length - 1];
-      const dt = Math.max(16, last.t - first.t) / 1000;
-      const flick = { x: (last.x - first.x) / dt, y: (last.y - first.y) / dt };
+      let sw = { x: last.x - first.x, y: last.y - first.y };
       const drag = { x: e.clientX - a.x0, y: e.clientY - a.y0 };
-      if (Math.hypot(drag.x, drag.y) < 10) return; // a click, not a throw
-      this.throwPackage(drag, flick);
+      if (Math.hypot(sw.x, sw.y) < 12) sw = drag;
+      if (Math.hypot(drag.x, drag.y) < 14) return; // a click, not a throw
+      this.throwSwipe(sw);
     };
     c.addEventListener('pointerup', release);
-    c.addEventListener('pointercancel', () => { this.aim = null; this.dots.visible = false; this.ring.visible = false; });
+    c.addEventListener('pointercancel', () => { this.aim = null; this.hidePreview(); });
+    // keyboard throws (A/D and the arrows are lane changes): Q = left, E = right
+    addEventListener('keydown', (e) => {
+      if (this.state !== 'playing' || e.repeat) return;
+      const k = e.key.toLowerCase();
+      if (k === 'q') this.throwAt(-1, 0.15);
+      else if (k === 'e') this.throwAt(1, 0.15);
+    });
   }
 
-  // Converts a screen-space drag/flick into a launch velocity.
-  throwVelocity(drag, flick, type, out = new THREE.Vector3()) {
-    const T = CONFIG.throw;
-    const dragLen = Math.hypot(drag.x, drag.y);
-    const flickLen = flick ? Math.hypot(flick.x, flick.y) : 0;
-    const power = THREE.MathUtils.clamp(Math.max(dragLen / T.dragForFull, flickLen / T.flickForFull), 0.08, 1);
-    const sx = flickLen > 500 ? flick.x : drag.x;
-    const sy = flickLen > 500 ? flick.y : drag.y;
-    // project the screen direction onto the ground using the camera
-    const camF = tmp.set(0, 0, -1).applyQuaternion(this.camera.quaternion); camF.y = 0; camF.normalize();
-    const camR = tmp2.set(camF.z * -1, 0, camF.x);
-    const gx = camR.x * sx - camF.x * sy, gz = camR.z * sx - camF.z * sy;
-    const v = this.van;
-    let a = Math.atan2(gx * v.fwd.x + gz * v.fwd.z, gx * v.right.x + gz * v.right.z);
-    a = THREE.MathUtils.clamp(a, -1.25, 1.25);
-    const dirX = v.right.x * Math.cos(a) + v.fwd.x * Math.sin(a);
-    const dirZ = v.right.z * Math.cos(a) + v.fwd.z * Math.sin(a);
-    const vert = Math.abs(sy) / (Math.abs(sx) + Math.abs(sy) + 1e-6);
-    const elev = T.minElev + (T.maxElev - T.minElev) * Math.pow(vert, 1.3);
-    const speed = (T.minSpeed + (T.maxSpeed - T.minSpeed) * power) * PACKAGE_TYPES[type].speedMult;
-    out.set(dirX * Math.cos(elev) * speed, Math.sin(elev) * speed, dirZ * Math.cos(elev) * speed);
-    out.add(v.vel);
-    return { vel: out, power };
+  // Turns a screen swipe into a side (+1 right, -1 left, 0 either) and a
+  // forward/back tilt in -1..1 (swipe up = further ahead).
+  swipeIntent(sw) {
+    const len = Math.hypot(sw.x, sw.y) || 1;
+    const side = Math.abs(sw.x) < len * 0.26 ? 0 : Math.sign(sw.x);
+    const bias = THREE.MathUtils.clamp(-sw.y / len, -1, 1);
+    return { side, bias };
   }
 
-  throwPackage(drag, flick) {
+  solveAim(side, bias) {
+    return pickTarget({ van: this.van, world: { hood: this.hood, traffic: this.traffic, peds: this.peds }, type: this.nextType, side, bias });
+  }
+
+  throwSwipe(sw) {
+    const { side, bias } = this.swipeIntent(sw);
+    this.throwAt(side, bias);
+  }
+
+  throwAt(side, bias) {
     if (this.remaining <= 0 || this.throwCd > 0) return;
     const type = this.nextType;
-    const { vel, power } = this.throwVelocity(drag, flick, type, new THREE.Vector3());
-    const origin = this.van.doorPoint(new THREE.Vector3());
-    const p = this.packages.spawn(type, origin, vel);
+    const shot = this.solveAim(side, bias);
+    const p = this.packages.spawn(type, shot.origin, shot.vel);
+    p.aimTarget = shot.target.kind;
+    const power = THREE.MathUtils.clamp(shot.relSpeed / AIM.maxThrowSpeed, 0.2, 1);
     p.power = power;
     this.remaining--;
     this.stats.thrown++;
@@ -218,32 +220,43 @@ export class Game {
     this.nextType = randomPackageType();
     this.hud.setPackages(this.remaining, CONFIG.totalPackages, PACKAGE_TYPES[this.nextType].name);
     play('whoosh', { vol: 0.5 + power * 0.5, arg: power });
-    if (this.stats.thrown === 1) { this.hud.setHint('Lead your throws: packages keep the van\'s speed.'); this.hintT = 5; }
+    if (this.stats.thrown === 1) { this.hud.setHint('Swipe up-right to hit things ahead, down-right for things behind.'); this.hintT = 5; }
     if (this.remaining === 0) { this.endT = 0; this.hud.setHint('That\'s the last one.'); this.hintT = 4; }
+    return shot;
   }
 
+  hidePreview() { this.dots.visible = false; this.ring.visible = false; }
+
+  // While swiping: show which target auto-aim has locked onto and the arc.
   updatePreview() {
-    if (!this.aim) { this.dots.visible = false; this.ring.visible = false; return; }
-    const drag = { x: this.aim.x - this.aim.x0, y: this.aim.y - this.aim.y0 };
-    if (Math.hypot(drag.x, drag.y) < 10) { this.dots.visible = false; this.ring.visible = false; return; }
+    if (!this.aim || this.state !== 'playing') { this.hidePreview(); return; }
+    const sw = { x: this.aim.x - this.aim.x0, y: this.aim.y - this.aim.y0 };
+    if (Math.hypot(sw.x, sw.y) < 14) { this.hidePreview(); return; }
+    const { side, bias } = this.swipeIntent(sw);
+    const shot = this.solveAim(side, bias);
     const def = PACKAGE_TYPES[this.nextType];
-    const { vel } = this.throwVelocity(drag, null, this.nextType, new THREE.Vector3());
-    const pos = this.van.doorPoint(new THREE.Vector3());
+    const pos = shot.origin.clone();
+    const vel = shot.vel.clone();
     const m = new THREE.Matrix4();
     const g = CONFIG.physics.gravity * def.gravityScale;
-    let n = 0;
     const h = 1 / 60;
-    for (let i = 0; i < 300 && n < 48; i++) {
+    const steps = Math.ceil(shot.T / h);
+    let n = 0;
+    for (let i = 0; i < steps && n < 48; i++) {
       vel.y -= g * h;
       if (def.drag) vel.multiplyScalar(Math.exp(-def.drag * h));
       pos.addScaledVector(vel, h);
-      if (pos.y <= 0.05) break;
-      if (i % 4 === 0) { m.makeTranslation(pos.x, pos.y, pos.z); this.dots.setMatrixAt(n++, m); }
+      if (i % 3 === 0) { m.makeTranslation(pos.x, pos.y, pos.z); this.dots.setMatrixAt(n++, m); }
     }
     for (let i = n; i < 48; i++) { m.makeScale(0, 0, 0); this.dots.setMatrixAt(i, m); }
     this.dots.instanceMatrix.needsUpdate = true;
     this.dots.visible = true;
-    this.ring.position.set(pos.x, 0.06, pos.z);
+    const k = shot.target.kind;
+    this.ring.material.color.set(k === 'orderPorch' ? '#2ee86b' : k === 'ground' || k === 'otherPorch' ? '#fff6c8' : '#ff5a3b');
+    // ring sits under the target (flat on the ground/porch), pulsing a little
+    this.ring.position.set(shot.goal.x, (shot.target.ground ? shot.goal.y : 0) + 0.06, shot.goal.z);
+    const s = 1 + Math.sin(this.time * 12) * 0.12 + (shot.target.ground ? 0 : 0.6);
+    this.ring.scale.set(s, s, s);
     this.ring.visible = true;
   }
 
