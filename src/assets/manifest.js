@@ -20,13 +20,19 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const MODEL_OVERRIDES = {
-  van: null,          // parts: none required. Package pile is drawn separately.
+  van: null,          // parts: rear_door_l, rear_door_r (hinge pivots). Package pile is drawn separately.
   house: null,        // lot-space model, street toward -Z. parts: window_0, window_1, door
   packageEnvelope: null,
   packageMedium: null,
   packageLarge: null,
   packageFragile: null,
   car: null,          // parts: windshield, body
+  copCar: null,       // parts: windshield, body (light bar flashing needs the placeholder's sirens)
+  swatVan: null,
+  spikeStrip: null,   // centred on the lane, spanning X
+  cone: null,
+  barrier: null,
+  helicopter: null,   // parts: rotor
   pedestrian: null,   // parts: hips, legL, legR, armL, armR, head (pivot groups)
   dog: null,
   gnome: null,
@@ -52,4 +58,5 @@ export const SOUND_OVERRIDES = {
   buzzer: null,
   engine: null,       // should loop seamlessly
   crunch: null,
+  siren: null,        // should loop seamlessly
 };

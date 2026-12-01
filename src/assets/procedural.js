@@ -131,8 +131,6 @@ export function vanModel() {
   body.add(box(0.35, 0.2, 0.06, head, 0.75, 1.15, 3.43, false));
   body.add(box(0.35, 0.2, 0.06, head, -0.75, 1.15, 3.43, false));
   const tail = mat('#ff3030', { emissive: '#aa0000', emissiveIntensity: 0.5 });
-  body.add(box(0.25, 0.45, 0.06, tail, 0.95, 1.4, -2.83, false));
-  body.add(box(0.25, 0.45, 0.06, tail, -0.95, 1.4, -2.83, false));
 
   // wheels
   const wheels = [];
@@ -160,7 +158,23 @@ export function vanModel() {
     slots.push({ x: -0.8 + i * 0.4, y: 1.55, z: 2.45, s: 0.25 + Math.random() * 0.08, parent: 'body' });
   }
 
-  g.userData.parts = { body, wheels, slots, doorPanel };
+  // rear barn doors (hinged at the outer edges) over a dark cargo interior.
+  // They swing open when the cops are tailing so big boxes can go out the back.
+  body.add(box(2.1, 2.05, 0.04, mat('#2a2116'), 0, 1.6, -2.81, false));
+  const rearDoors = [];
+  for (const side of [1, -1]) {
+    const pivot = new THREE.Group();
+    pivot.name = side > 0 ? 'rear_door_l' : 'rear_door_r';
+    pivot.position.set(side * 1.15, 1.65, -2.84);
+    pivot.add(box(1.12, 2.22, 0.07, teal, -side * 0.56, 0, 0));
+    pivot.add(box(0.06, 0.5, 0.04, mat(BRAND.yellow), -side * 1.02, -0.1, -0.05, false));
+    pivot.add(box(0.25, 0.45, 0.04, tail, -side * 0.2, -0.25, -0.05, false));
+    pivot.userData.openAngle = -side * 1.95;
+    body.add(pivot);
+    rearDoors.push(pivot);
+  }
+
+  g.userData.parts = { body, wheels, slots, doorPanel, rear_door_l: rearDoors[0], rear_door_r: rearDoors[1] };
   return g;
 }
 
@@ -408,6 +422,121 @@ export function carModel({ color } = {}) {
   return g;
 }
 
+// ── police ──────────────────────────────────────────────────────────────────
+// Light bar materials are per-model so each car can flash on its own phase.
+function lightBar(g, y, width = 1.3) {
+  const red = new THREE.MeshStandardMaterial({ color: '#ff2a2a', emissive: '#000000', roughness: 0.4 });
+  const blue = new THREE.MeshStandardMaterial({ color: '#2a6bff', emissive: '#000000', roughness: 0.4 });
+  g.add(box(width + 0.1, 0.08, 0.36, mat('#222222'), 0, y, 0, false));
+  g.add(box(width / 2, 0.16, 0.3, red, -width / 4, y + 0.12, 0, false));
+  g.add(box(width / 2, 0.16, 0.3, blue, width / 4, y + 0.12, 0, false));
+  return { red, blue };
+}
+
+export function copCarModel() {
+  const g = carModel({ color: '#1c2531' });
+  const white = mat('#f4f6f8', { roughness: 0.45, metalness: 0.15 });
+  // white doors, black-and-white style
+  for (const sx of [1, -1]) g.add(box(0.04, 0.6, 2.0, white, 0.965 * sx, 0.78, -0.1, false));
+  g.add(box(1.92, 0.05, 1.1, white, 0, 1.1, 1.5, false)); // hood stripe
+  const sirens = lightBar(g, 1.86, 1.25);
+  g.add(box(1.7, 0.32, 0.18, mat('#111111'), 0, 0.62, 2.22)); // push bar
+  g.userData.parts.sirens = sirens;
+  return g;
+}
+
+export function swatVanModel() {
+  const g = new THREE.Group();
+  const dark = mat('#2b3138', { roughness: 0.6 });
+  const black = mat('#15181b');
+  const body = box(2.2, 1.9, 4.6, dark, 0, 1.45, -0.2);
+  g.add(body);
+  const cabin = box(2.1, 1.3, 1.0, dark, 0, 1.15, 2.3);
+  g.add(cabin);
+  g.add(box(2.3, 0.35, 0.3, black, 0, 0.6, 2.85));
+  const glass = new THREE.MeshStandardMaterial({ color: '#2c4a5e', roughness: 0.1, metalness: 0.4 });
+  const windshield = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 0.5), glass);
+  windshield.position.set(0, 1.55, 2.81); g.add(windshield);
+  g.add(box(2.22, 0.3, 3.6, mat('#d9b310'), 0, 1.75, -0.4, false)); // stripe
+  for (const [x, z] of [[1.0, 1.9], [-1.0, 1.9], [1.0, -1.6], [-1.0, -1.6]]) {
+    const w = cyl(0.48, 0.48, 0.38, mat('#1a1a1a'), 12); w.rotation.z = Math.PI / 2; w.position.set(x, 0.48, z); g.add(w);
+  }
+  const sirens = lightBar(g, 2.45, 1.6);
+  g.userData.parts = { body, cabin, windshield, lights: [], sirens };
+  return g;
+}
+
+export function spikeStripModel({ width = 3.4 } = {}) {
+  const g = new THREE.Group();
+  g.add(box(width, 0.06, 0.42, mat('#3b3f44'), 0, 0.03, 0, false));
+  const spikeMat = mat('#c9ced3', { metalness: 0.6, roughness: 0.3 });
+  const spikeGeo = new THREE.ConeGeometry(0.06, 0.22, 4);
+  for (let i = 0; i < 14; i++) for (const z of [-0.12, 0.12]) {
+    const sp = new THREE.Mesh(spikeGeo, spikeMat);
+    sp.position.set(-width / 2 + 0.15 + (i * (width - 0.3)) / 13, 0.16, z);
+    g.add(sp);
+  }
+  for (const sx of [1, -1]) g.add(coneModel().translateX(sx * (width / 2 + 0.5)));
+  g.userData.parts = {};
+  return g;
+}
+
+export function coneModel() {
+  const g = new THREE.Group();
+  const c = new THREE.Mesh(new THREE.ConeGeometry(0.25, 0.75, 10), mat('#ff6a00'));
+  c.position.y = 0.4; c.castShadow = true; g.add(c);
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.18, 0.12, 10), mat('#ffffff'));
+  band.position.y = 0.45; g.add(band);
+  g.add(box(0.55, 0.05, 0.55, mat('#ff6a00'), 0, 0.03, 0, false));
+  return g;
+}
+
+export function barrierModel({ width = 2.6 } = {}) {
+  const g = new THREE.Group();
+  const stripes = new THREE.CanvasTexture((() => {
+    const c = document.createElement('canvas'); c.width = 128; c.height = 16;
+    const x = c.getContext('2d');
+    for (let i = 0; i < 8; i++) { x.fillStyle = i % 2 ? '#ffffff' : '#ff5a00'; x.beginPath(); x.moveTo(i * 16 - 8, 16); x.lineTo(i * 16 + 8, 0); x.lineTo(i * 16 + 24, 0); x.lineTo(i * 16 + 8, 16); x.fill(); }
+    return c;
+  })());
+  stripes.colorSpace = THREE.SRGBColorSpace;
+  g.add(box(width, 0.3, 0.08, new THREE.MeshStandardMaterial({ map: stripes }), 0, 0.95, 0));
+  for (const sx of [1, -1]) {
+    const leg = box(0.08, 1.0, 0.5, mat('#e8e8e8'), sx * (width / 2 - 0.2), 0.5, 0);
+    g.add(leg);
+  }
+  g.userData.parts = {};
+  return g;
+}
+
+export function helicopterModel() {
+  const g = new THREE.Group();
+  const paint = mat('#1c2531');
+  const white = mat('#f4f6f8');
+  const cab = sphere(1.3, paint, 12); cab.scale.set(1, 0.9, 1.5); g.add(cab);
+  const glass = sphere(1.05, new THREE.MeshStandardMaterial({ color: '#7fb6d8', roughness: 0.1, metalness: 0.3 }), 12);
+  glass.scale.set(0.9, 0.75, 0.9); glass.position.set(0, 0.15, 0.9); g.add(glass);
+  g.add(box(0.35, 0.35, 4.2, paint, 0, 0.3, -3.2));
+  g.add(box(0.1, 1.0, 0.5, white, 0, 0.8, -5.2));
+  for (const sx of [1, -1]) g.add(box(0.1, 0.1, 2.6, mat('#222'), sx * 0.8, -1.25, 0));
+  const rotor = new THREE.Group();
+  rotor.position.y = 1.35;
+  rotor.add(box(9, 0.06, 0.3, mat('#222'), 0, 0, 0, false));
+  rotor.add(box(0.3, 0.06, 9, mat('#222'), 0, 0, 0, false));
+  g.add(rotor);
+  const sirens = lightBar(g, 1.05, 0.8);
+  // searchlight cone (pointing down; the game aims the whole helicopter)
+  const beam = new THREE.Mesh(
+    new THREE.ConeGeometry(4.5, 20, 20, 1, true),
+    new THREE.MeshBasicMaterial({ color: '#fff6c8', transparent: true, opacity: 0.07, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }),
+  );
+  beam.position.y = -10.5;
+  beam.castShadow = false;
+  g.add(beam);
+  g.userData.parts = { rotor, sirens, beam };
+  return g;
+}
+
 // ── people ──────────────────────────────────────────────────────────────────
 const SKIN = ['#f6c9a0', '#e0ac69', '#c68642', '#8d5524', '#ffdbac'];
 const SHIRT = ['#ff6b6b', '#4dabf7', '#ffd43b', '#69db7c', '#da77f2', '#ff922b', '#f8f9fa', '#20c997'];
@@ -486,6 +615,12 @@ export const builders = {
   packageLarge: packageModel,
   packageFragile: packageModel,
   car: carModel,
+  copCar: copCarModel,
+  swatVan: swatVanModel,
+  spikeStrip: spikeStripModel,
+  cone: coneModel,
+  barrier: barrierModel,
+  helicopter: helicopterModel,
   pedestrian: pedestrianModel,
   dog: dogModel,
   gnome: gnomeModel,

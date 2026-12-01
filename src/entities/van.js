@@ -8,6 +8,15 @@ import { boxTexture } from '../assets/textures.js';
 
 const V = CONFIG.van;
 
+// The lanes the player can steer between, as lateral offsets to the right of
+// the route centreline (left to right). Uses CONFIG.world.lanes when a route
+// defines several same-direction lanes; otherwise the classic two-lane road.
+export function playerLanes() {
+  const w = CONFIG.world;
+  const lanes = w.lanes?.length ? [...w.lanes] : [-w.laneOffset, w.laneOffset];
+  return lanes.sort((a, b) => a - b);
+}
+
 export class Van {
   constructor(scene, route) {
     this.route = route;
@@ -27,8 +36,14 @@ export class Van {
   reset() {
     this.s = 8;
     this.speed = 6;
-    this.lane = CONFIG.world.laneOffset;
+    this.lanes = playerLanes();
+    this.laneIndex = this.lanes.indexOf(CONFIG.world.laneOffset);
+    if (this.laneIndex < 0) this.laneIndex = this.lanes.length - 1;
+    this.lane = this.lanes[this.laneIndex];
     this.laneTarget = this.lane;
+    this.speedCap = null;
+    this.rearOpen = 0;
+    this.rearTarget = 0;
     this.laneVel = 0;
     this.brakeTarget = null;
     this.stopping = false;
@@ -68,6 +83,23 @@ export class Van {
 
   kick(v) { this.bounceV += v; }
 
+  // Player steering: -1 = one lane left, +1 = one lane right.
+  shiftLane(dir) {
+    const i = Math.max(0, Math.min(this.lanes.length - 1, this.laneIndex + dir));
+    if (i === this.laneIndex) { this.laneVel += dir * 1.5; return false; } // curb nudge
+    this.laneIndex = i;
+    this.laneTarget = this.lanes[i];
+    return true;
+  }
+
+  // world-space point just behind the rear doors
+  rearPoint(out = new THREE.Vector3()) {
+    out.set(0, 1.35, -3.3);
+    return this.group.localToWorld(out);
+  }
+
+  setRearDoors(open) { this.rearTarget = open ? 1 : 0; }
+
   place(dt) {
     const p = this.route.sample(this.s, this.sample);
     const x = p.x + p.rx * this.lane, z = p.z + p.rz * this.lane;
@@ -91,6 +123,7 @@ export class Van {
     else if (dc < 28) target = V.cornerSpeed + (V.straightSpeed - V.cornerSpeed) * (dc / 28);
     if (this.overtaking) target += 3;
     if (this.brakeTarget !== null) target = Math.min(target, this.brakeTarget);
+    if (this.speedCap !== null) target = Math.min(target, this.speedCap);
     if (this.stopping) target = 0;
     const rate = target < this.speed ? (this.stopping || this.brakeTarget !== null ? V.brake * 1.4 : V.brake * 0.5) : V.accel;
     const ds = target - this.speed;
@@ -122,6 +155,13 @@ export class Van {
     this.body.position.y = this.bounce;
     this.body.rotation.x = this.pitch;
     this.body.rotation.z = this.roll;
+    // rear doors swing open/closed
+    const dr = this.rearTarget - this.rearOpen;
+    this.rearOpen += Math.sign(dr) * Math.min(Math.abs(dr), dt * 2.2);
+    const ease = this.rearOpen * this.rearOpen * (3 - 2 * this.rearOpen);
+    for (const d of [this.parts.rear_door_l, this.parts.rear_door_r]) {
+      if (d) d.rotation.y = (d.userData.openAngle ?? 0) * ease;
+    }
     const spin = (this.speed * dt) / 0.44;
     for (const w of this.parts.wheels || []) w.rotation.x += spin;
     return accel;

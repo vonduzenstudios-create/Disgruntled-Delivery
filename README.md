@@ -18,12 +18,17 @@ Then open http://localhost:8000. Three.js loads from the jsDelivr CDN through th
 
 **Controls:** press, drag and release (a flick). Flick speed sets power. Flick up the screen for a high lob, sideways for a flatter line drive. Packages keep the van's forward speed, so lead your throws. A dotted line previews the arc while you drag.
 
+**Lanes:** A / D or the left / right arrow keys move the van between lanes (on-screen arrows on touch screens). Dodge slow traffic, spike strips and roadblocks, or cut someone off for chaos points.
+
+**The cops:** when they're tailing you, the van's rear doors swing open. S, down arrow or Space (or the DROP BOX button) drops a big box out the back. Hit a cruiser with one and it's off the road.
+
 ## What's in it
 
 - **Throwing:** four package types drawn at random (padded envelope that flutters, medium box, heavy large box, rare FRAGILE box), with hand-rolled physics: gravity, tumbling spin, bounce, roll, settling flat, squash and stretch.
 - **The van:** teal Amazone van on an invisible looping route around four streets (Maple, Oak, Elm, Birch). It speeds up on straights, overtakes slow cars and cuts back in, runs every stop sign, and bounces over speed bumps (sometimes losing a box off the roof). The visible package pile shrinks as your ammo runs out.
 - **The neighborhood:** order houses glow green with a floating package icon, turn gold when delivered and red when missed. Windows shatter, flowerpots tip and spill, gnomes topple, mailboxes go crooked, trash cans spill, flower beds get flattened, fences fall. Packages on roofs stay there. Parked cars dent, crack windshields and set off looping alarms. Pedestrians (joggers, dog walkers, mail checkers) tumble, sit up dazed with circling stars, then shake a fist at the van.
 - **Scoring:** Delivery Score (porch +100, yard +40, through the window +25, wrong house −50, missed order −75; FRAGILE doubles porch points and doubles the penalty anywhere else) and Chaos Score, with a Chaos Combo multiplier ("Oops." → "Yikes!" → "MENACE!" → "UNHINGED!!", with slow-mo on the big ones).
+- **Complaints and cops:** every bit of chaos files complaints. Five stars in the top right show how annoyed the city is, and the response escalates: 1 star, a cruiser tails you; 2 stars, two cruisers that ram you and spike strips across your lane; 3 stars, lane roadblocks; 4 stars, SWAT vans and a police helicopter with a searchlight; 5 stars, everything faster and more often. Rams, spike strips (flat tires slow the van) and roadblocks fill the PULL-OVER meter. Fill it and you're BUSTED: the shift ends early. Cops chasing you can run over their own spike strips and into their own roadblocks.
 - **HUD:** delivery-scanner styling in Amazone teal and yellow, packages left, next package, both scores, combo meter and a Driver Morale face that gets more unhinged.
 - **Amazone Shift Report:** an official performance review with deliveries, itemized property damage (to be deducted from your paycheck), public relations, highlights, letter grades, a Driver Title and a passive-aggressive Manager's Comment that reacts to your stats.
 - **Audio:** all sound effects are synthesized with Web Audio (whoosh, cardboard thud, glass shatter, car alarm, honk, "oof", scanner beep, screech, engine).
@@ -61,6 +66,9 @@ Good CC0 sources: Kenney (Car Kit, City Kit Suburban, Survival/Mini packs), Quat
 | `src/entities/packages.js` | Package physics and collisions |
 | `src/entities/pedestrians.js` | Pedestrian walking, tumbling, dazed and angry states |
 | `src/entities/traffic.js` | Parked cars, route traffic, cross traffic, alarms |
+| `src/entities/police.js` | Cruisers, ramming, spike strips, roadblocks, helicopter, pull-over meter |
+| `src/systems/complaints.js` | Complaint points and the 5-star rating |
+| `src/ui/wanted.js` | Star display, pull-over meter, DROP BOX and touch lane buttons |
 | `src/scoring.js`, `src/ui/report.js` | Stats, combo, grades, titles, Shift Report |
 | `src/ui/hud.js` | Scanner HUD and the Driver Morale face |
 | `src/fx.js` | Particles and floating popups |

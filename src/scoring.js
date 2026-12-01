@@ -15,6 +15,10 @@ export function newStats() {
     houseChaos: new Map(),
     startTime: performance.now(), endTime: 0,
     loops: 0,
+    // complaints & police
+    stars: 0, complaints: 0,
+    copsWrecked: 0, rams: 0, spikesHit: 0, roadblocksHit: 0, boxesDropped: 0,
+    busted: false,
   };
 }
 
@@ -59,6 +63,8 @@ export function driverTitle(stats) {
   const dg = stats.deliveryScore / Math.max(1, stats.thrown);
   const c = stats.chaosScore;
   const d = stats.damage;
+  if (stats.busted) return 'Currently in Custody';
+  if (stats.copsWrecked >= 4) return 'Most Wanted Courier';
   if (dg >= 45 && c >= 3500) return 'Legend of the Cul-de-Sac';
   if (dg >= 45 && c < 800) return 'Zone Employee of the Month';
   if (d.pedestrian >= 6) return 'HR Has Been Notified';
