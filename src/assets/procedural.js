@@ -160,7 +160,9 @@ export function vanModel() {
 
   // rear barn doors (hinged at the outer edges) over a dark cargo interior.
   // They swing open when the cops are tailing so big boxes can go out the back.
-  body.add(box(2.1, 2.05, 0.04, mat('#2a2116'), 0, 1.6, -2.81, false));
+  const rearInterior = box(2.1, 2.05, 0.04, mat('#2a2116'), 0, 1.6, -2.81, false);
+  rearInterior.name = 'rear_interior';
+  body.add(rearInterior);
   const rearDoors = [];
   for (const side of [1, -1]) {
     const pivot = new THREE.Group();
@@ -174,7 +176,7 @@ export function vanModel() {
     rearDoors.push(pivot);
   }
 
-  g.userData.parts = { body, wheels, slots, doorPanel, rear_door_l: rearDoors[0], rear_door_r: rearDoors[1] };
+  g.userData.parts = { body, wheels, slots, doorPanel, rear_door_l: rearDoors[0], rear_door_r: rearDoors[1], rear_interior: rearInterior };
   return g;
 }
 
@@ -427,10 +429,15 @@ export function carModel({ color } = {}) {
 function lightBar(g, y, width = 1.3) {
   const red = new THREE.MeshStandardMaterial({ color: '#ff2a2a', emissive: '#000000', roughness: 0.4 });
   const blue = new THREE.MeshStandardMaterial({ color: '#2a6bff', emissive: '#000000', roughness: 0.4 });
-  g.add(box(width + 0.1, 0.08, 0.36, mat('#222222'), 0, y, 0, false));
-  g.add(box(width / 2, 0.16, 0.3, red, -width / 4, y + 0.12, 0, false));
-  g.add(box(width / 2, 0.16, 0.3, blue, width / 4, y + 0.12, 0, false));
-  return { red, blue };
+  const bar = new THREE.Group();
+  bar.name = 'lightbar';
+  bar.position.y = y;
+  bar.add(box(width + 0.1, 0.08, 0.36, mat('#222222'), 0, 0, 0, false));
+  bar.add(box(width / 2, 0.16, 0.3, red, -width / 4, 0.12, 0, false));
+  bar.add(box(width / 2, 0.16, 0.3, blue, width / 4, 0.12, 0, false));
+  bar.userData.sirens = { red, blue };
+  g.add(bar);
+  return bar;
 }
 
 export function copCarModel() {
@@ -439,9 +446,10 @@ export function copCarModel() {
   // white doors, black-and-white style
   for (const sx of [1, -1]) g.add(box(0.04, 0.6, 2.0, white, 0.965 * sx, 0.78, -0.1, false));
   g.add(box(1.92, 0.05, 1.1, white, 0, 1.1, 1.5, false)); // hood stripe
-  const sirens = lightBar(g, 1.86, 1.25);
+  const lightbar = lightBar(g, 1.86, 1.25);
   g.add(box(1.7, 0.32, 0.18, mat('#111111'), 0, 0.62, 2.22)); // push bar
-  g.userData.parts.sirens = sirens;
+  g.userData.parts.lightbar = lightbar;
+  g.userData.parts.sirens = lightbar.userData.sirens;
   return g;
 }
 
@@ -461,8 +469,8 @@ export function swatVanModel() {
   for (const [x, z] of [[1.0, 1.9], [-1.0, 1.9], [1.0, -1.6], [-1.0, -1.6]]) {
     const w = cyl(0.48, 0.48, 0.38, mat('#1a1a1a'), 12); w.rotation.z = Math.PI / 2; w.position.set(x, 0.48, z); g.add(w);
   }
-  const sirens = lightBar(g, 2.45, 1.6);
-  g.userData.parts = { body, cabin, windshield, lights: [], sirens };
+  const lightbar = lightBar(g, 2.45, 1.6);
+  g.userData.parts = { body, cabin, windshield, lights: [], lightbar, sirens: lightbar.userData.sirens };
   return g;
 }
 
@@ -524,7 +532,7 @@ export function helicopterModel() {
   rotor.add(box(9, 0.06, 0.3, mat('#222'), 0, 0, 0, false));
   rotor.add(box(0.3, 0.06, 9, mat('#222'), 0, 0, 0, false));
   g.add(rotor);
-  const sirens = lightBar(g, 1.05, 0.8);
+  const sirens = lightBar(g, 1.05, 0.8).userData.sirens;
   // searchlight cone (pointing down; the game aims the whole helicopter)
   const beam = new THREE.Mesh(
     new THREE.ConeGeometry(4.5, 20, 20, 1, true),

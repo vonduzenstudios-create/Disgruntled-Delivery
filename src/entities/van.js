@@ -29,8 +29,24 @@ export class Van {
     this.right = new THREE.Vector3(-1, 0, 0);
     this.vel = new THREE.Vector3();
     this.sample = {};
+    this.fitRearDoors();
     this.buildPile();
     this.reset();
+  }
+
+  // On a swapped-in van model the placeholder barn doors are kept (see
+  // manifest.js `keep`): move them to the model's rear and only show them
+  // while open, so the model's own closed back shows the rest of the time.
+  fitRearDoors() {
+    const p = this.parts;
+    this.rearParts = [p.rear_door_l, p.rear_door_r, p.rear_interior].filter(Boolean);
+    this.hideClosedDoors = !!this.group.userData.override;
+    if (!this.hideClosedDoors || !this.rearParts.length) return;
+    const box = new THREE.Box3();
+    for (const w of [p.body]) if (w) box.expandByObject(w);
+    if (!isFinite(box.min.z)) return;
+    const dz = box.min.z - -2.8;
+    for (const o of this.rearParts) { o.position.z += dz; o.visible = false; }
   }
 
   reset() {
@@ -162,6 +178,7 @@ export class Van {
     for (const d of [this.parts.rear_door_l, this.parts.rear_door_r]) {
       if (d) d.rotation.y = (d.userData.openAngle ?? 0) * ease;
     }
+    if (this.hideClosedDoors) for (const o of this.rearParts) o.visible = this.rearOpen > 0.01;
     const spin = (this.speed * dt) / 0.44;
     for (const w of this.parts.wheels || []) w.rotation.x += spin;
     return accel;

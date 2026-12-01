@@ -32,7 +32,13 @@ class Cop extends Car {
     this.lane = 0; this.laneTarget = 0; this.laneVel = 0;
     this.s = 0; this.lastS = 0;
     this.phase = Math.random() * 6;
-    this.sirens = this.parts.sirens || null;
+    this.sirens = this.parts.sirens || this.parts.lightbar?.userData.sirens || null;
+    // a swapped-in model keeps the placeholder light bar: sit it on the roof
+    const bar = this.parts.lightbar;
+    if (this.group.userData.override && bar && this.parts.body) {
+      const top = new THREE.Box3().setFromObject(this.parts.body).max.y;
+      if (isFinite(top)) bar.position.y = top + 0.02;
+    }
   }
 }
 
