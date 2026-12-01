@@ -30,9 +30,9 @@ Then open http://localhost:8000. Three.js loads from the jsDelivr CDN through th
 
 ## Swapping in real assets (CC0 packs)
 
-Everything is built in code so the prototype runs with zero downloads, but it's structured so placeholders can be replaced one at a time.
+Everything has a procedural placeholder built in code, and any of it can be replaced one key at a time.
 
-- **`src/assets/manifest.js`** is the only file you need to edit. Every model and sound key defaults to `null` (use the placeholder). Point a key at a file and that's used instead:
+- **`src/assets/manifest.js`** is the only file you need to edit. A key set to `null` uses the placeholder. Point a key at a file (or a list of variants) and that's used instead:
   ```js
   van: { url: 'assets/models/van.glb', scale: 1, rotationY: 0, offset: [0, 0, 0] },
   // ...
@@ -45,7 +45,13 @@ Everything is built in code so the prototype runs with zero downloads, but it's 
 
 Collision and gameplay never read meshes. They use the layout numbers in `src/config.js` (lot, porch, windows, door, roof), so a swapped model only needs to look right. Models should face +Z with Y up and the origin at ground level. Optional named nodes keep reactions working on swapped models (for example `window_0` and `window_1` on a house, `windshield` on a car, `pivot` on a prop that topples). Any that are missing just skip that one visual.
 
-Good CC0 sources: Kenney (Car Kit, City Kit Suburban, Survival/Mini packs), Quaternius (Ultimate Modular / Cars / People), Poly Pizza, and Kenney / Freesound CC0 audio.
+### Current art: Kenney CC0 kits
+
+The game now uses one consistent CC0 style from [Kenney](https://www.kenney.nl): Car Kit, City Kit (Suburban, Commercial, Roads), Mini Characters and Cube Pets. The files and each kit's `License.txt` are in `assets/models/kenney/`, and [`assets/models/kenney/README.md`](assets/models/kenney/README.md) lists what's in each kit and which manifest keys use it. Still procedural for now: houses (their breakable windows are tied to the lot layout), packages, gnome, mailbox, trash can, flower beds, fences and stop signs.
+
+Manifest keys with no placeholder (`police`, `firetruck`, `cityBuilding`, `skyscraper`, `suburbanHouse`, `bridge`, `bridgePillar`, `streetLight`, `roadBarrier`, `cone`, …) are ready for new features; check `hasModel(key)` before calling `makeModel(key)` for those.
+
+Other CC0 sources if something is missing: Quaternius, Poly Pizza (CC0 filter), and Kenney / Freesound CC0 audio.
 
 ## Code map
 
