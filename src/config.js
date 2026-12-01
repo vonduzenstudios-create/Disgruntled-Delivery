@@ -43,13 +43,7 @@ export const CONFIG = {
   },
 
   throw: {
-    minSpeed: 5,
-    maxSpeed: 21,
-    dragForFull: 300,     // px of drag for full power
-    flickForFull: 3200,   // px/s flick speed for full power
-    minElev: 0.33,        // radians
-    maxElev: 0.85,
-    cooldown: 0.12,
+    cooldown: 0.12,       // aiming tunables live in src/aim.js (AIM)
   },
 
   combo: {

@@ -16,7 +16,7 @@ npx serve .
 
 Then open http://localhost:8000. Three.js loads from the jsDelivr CDN through the import map in `index.html`. It also works on GitHub Pages as-is.
 
-**Controls:** press, drag and release (a flick). Flick speed sets power. Flick up the screen for a high lob, sideways for a flatter line drive. Packages keep the van's forward speed, so lead your throws. A dotted line previews the arc while you drag.
+**Controls:** swipe left or right to throw out that side of the van (Q / E on the keyboard). Auto-aim picks the target you most likely meant (order porches first, then windows, pedestrians, cars and yard props) and solves the arc for you, including the van's speed and moving targets. Tilt the swipe up to favour things ahead, down for things you're passing. While you hold the swipe, a dotted arc and a ring show what it's locked onto.
 
 **Lanes:** A / D or the left / right arrow keys move the van between lanes (on-screen arrows on touch screens). Dodge slow traffic, spike strips and roadblocks, or cut someone off for chaos points.
 
@@ -59,6 +59,7 @@ Good CC0 sources: Kenney (Car Kit, City Kit Suburban, Survival/Mini packs), Quat
 | `index.html`, `style.css` | Screens, HUD and Shift Report markup and styling |
 | `src/main.js` | Boot, screen flow (Title → play → Report), frame loop |
 | `src/game.js` | Scene, camera, throwing, scoring rules, event handling |
+| `src/aim.js` | Swipe auto-aim: target scoring and the arc solver |
 | `src/config.js` | All tuning numbers: speeds, throw feel, points, damage costs, package types |
 | `src/world/route.js` | The van's looping spline route and intersections |
 | `src/world/neighborhood.js` | Roads, houses, yard props, decor, stop signs, speed bumps |
