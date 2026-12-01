@@ -81,6 +81,32 @@ export const CONFIG = {
     fragile:    { pts: 30, cost: 899, label: 'Fragile: was fragile' },
     nearMiss:   { pts: 10, cost: 0, label: 'Near miss!' },
     stopSign:   { pts: 10, cost: 0, label: 'Stop sign: ignored' },
+    cutOff:     { pts: 15, cost: 0, label: 'Cut them off!' },
+    copWreck:   { pts: 150, cost: 38000, label: 'Cruiser: off the road' },
+    copDent:    { pts: 40, cost: 1800, label: 'Cop car: dented' },
+  },
+
+  // The complaint system (5 stars, top right) and the escalating police
+  // response. Complaints come from every chaos event (its chaos points).
+  police: {
+    starAt: [150, 500, 1100, 1900, 3000], // complaint points needed for stars 1..5
+    // what the authorities throw at you at each star level (index = stars)
+    levels: [
+      { maxCops: 0 },
+      { maxCops: 1, spawnEvery: 5, ram: false, spikeEvery: 0, blockEvery: 0 },
+      { maxCops: 2, spawnEvery: 5, ram: true, spikeEvery: 24, blockEvery: 0 },
+      { maxCops: 3, spawnEvery: 4, ram: true, spikeEvery: 18, blockEvery: 30 },
+      { maxCops: 4, spawnEvery: 3.5, ram: true, spikeEvery: 15, blockEvery: 22, swat: 0.35, heli: true },
+      { maxCops: 5, spawnEvery: 3, ram: true, spikeEvery: 11, blockEvery: 16, swat: 0.5, heli: true, speedBonus: 3 },
+    ],
+    chaseSpeed: 9,       // how much faster than the van a far-behind cop drives
+    tailGap: 9,          // metres behind the van the lead cop sits
+    rearDoorRange: 45,   // rear doors open while a cop is this close behind
+    dropCooldown: 0.5,
+    // the pull-over meter: fill it and the shift ends early (BUSTED)
+    bust: { ram: 14, spikes: 18, roadblock: 26, boxedIn: 7, decay: 3 },
+    flatTireTime: 5,     // seconds of reduced speed after a spike strip
+    flatTireSpeed: 6,
   },
 };
 

@@ -8,6 +8,9 @@ import { Van } from './entities/van.js';
 import { PackageSystem, randomPackageType } from './entities/packages.js';
 import { Pedestrians } from './entities/pedestrians.js';
 import { Traffic } from './entities/traffic.js';
+import { Police } from './entities/police.js';
+import { Complaints } from './systems/complaints.js';
+import { WantedHUD } from './ui/wanted.js';
 import { Particles, Popups } from './fx.js';
 import { pickTarget, AIM } from './aim.js';
 import { HUD } from './ui/hud.js';
@@ -37,6 +40,7 @@ export class Game {
     this.renderer = r;
     this.camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.3, 380);
     this.hud = new HUD();
+    this.wanted = new WantedHUD({ onLane: (d) => this.changeLane(d), onDrop: () => this.dropPackage() });
     this.popups = new Popups(document.getElementById('popups'), this.camera);
     this.state = 'title';
     this.timeScale = 1;
@@ -58,6 +62,7 @@ export class Game {
   buildWorld() {
     if (this.scene) {
       this.traffic?.stopAllAlarms();
+      this.police?.dispose();
       this.scene.traverse((o) => { o.geometry?.dispose?.(); });
       this.popups.clear();
     }
@@ -87,6 +92,8 @@ export class Game {
     this.traffic = new Traffic(scene, this.route, this.hood, events);
     this.packages = new PackageSystem(scene, { hood: this.hood, traffic: this.traffic, peds: this.peds }, events);
     this.particles = new Particles(scene);
+    this.complaints = new Complaints();
+    this.police = new Police(scene, { route: this.route, traffic: this.traffic, packages: this.packages, particles: this.particles }, this.complaints, this.makePoliceEvents());
     for (const p of this.peds.list) p.onAngry = (ped) => this.popups.add(['Hey!!', 'Unbelievable!', 'I\'m calling corporate!', 'My spine!', 'RUDE!'][Math.floor(Math.random() * 5)], tmp.copy(ped.pos).setY(2.4), 'angry');
 
     // trajectory preview dots + landing ring
@@ -118,6 +125,12 @@ export class Game {
     this.hud.setPackages(this.remaining, CONFIG.totalPackages, PACKAGE_TYPES[this.nextType].name);
     this.hud.setScores(0, 0);
     this.hintT = 0;
+    this.dropCd = 0;
+    this.complaints.reset();
+    this.police.reset();
+    this.wanted.setStars(0, 0);
+    this.wanted.setBust(0, false);
+    this.wanted.setDrop(false);
   }
 
   assignOrders(initial) {
@@ -139,7 +152,7 @@ export class Game {
     this.state = 'playing';
     this.stats.startTime = performance.now();
     this.hud.show(true);
-    this.hud.setHint('Swipe left or right to throw (or Q / E). Auto-aim picks the target.');
+    this.hud.setHint('Swipe left or right to throw (or Q / E). A / D or \u2190 / \u2192 change lanes.');
     startEngine();
   }
 
@@ -178,12 +191,17 @@ export class Game {
     };
     c.addEventListener('pointerup', release);
     c.addEventListener('pointercancel', () => { this.aim = null; this.hidePreview(); });
-    // keyboard throws (A/D and the arrows are lane changes): Q = left, E = right
+    // keyboard: Q / E throw left / right, A / D and the arrows change lanes,
+    // S / down / Space drops a box out the back when the rear doors are open
     addEventListener('keydown', (e) => {
-      if (this.state !== 'playing' || e.repeat) return;
+      if (this.state !== 'playing') return;
       const k = e.key.toLowerCase();
-      if (k === 'q') this.throwAt(-1, 0.15);
+      if (k === 'a' || k === 'arrowleft') { this.changeLane(-1); e.preventDefault(); }
+      else if (k === 'd' || k === 'arrowright') { this.changeLane(1); e.preventDefault(); }
+      else if (e.repeat) return;
+      else if (k === 'q') this.throwAt(-1, 0.15);
       else if (k === 'e') this.throwAt(1, 0.15);
+      else if (k === 's' || k === 'arrowdown' || k === ' ') { this.dropPackage(); e.preventDefault(); }
     });
   }
 
@@ -223,6 +241,112 @@ export class Game {
     if (this.stats.thrown === 1) { this.hud.setHint('Swipe up-right to hit things ahead, down-right for things behind.'); this.hintT = 5; }
     if (this.remaining === 0) { this.endT = 0; this.hud.setHint('That\'s the last one.'); this.hintT = 4; }
     return shot;
+  }
+
+  // ── lanes and the rear doors ──────────────────────────────────────────────
+  changeLane(dir) {
+    if (this.state !== 'playing') return;
+    if (!this.van.shiftLane(dir)) return;
+    this.lanesUsed = true;
+    // cutting somebody off right in front of them
+    const lane = this.van.laneTarget;
+    for (const c of this.traffic.cars) {
+      if (c.kind === 'parked' || c.kind === 'cross' || c.wrecked || c.stationary || c.s === undefined) continue;
+      const d = this.route.delta(this.van.s, c.s);
+      if (d < -1 && d > -9 && Math.abs((c.lane ?? 0) - lane) < 1.6) {
+        c.speed *= 0.5;
+        if (c.honk(2)) { this.stats.honks++; this.popups.add('HONK!', tmp.copy(c.pos).setY(2.6), 'honk', { life: 1 }); }
+        if (c.kind === 'cop') { c.mode = 'tail'; c.ramCd = Math.max(c.ramCd, 2); }
+        this.chaos('cutOff', tmp.copy(c.pos).setY(3), null);
+        break;
+      }
+    }
+  }
+
+  dropPackage() {
+    if (this.state !== 'playing' || this.remaining <= 0 || this.dropCd > 0 || this.van.rearOpen < 0.6) return;
+    const v = this.van;
+    const pos = v.rearPoint(new THREE.Vector3());
+    const vel = v.vel.clone().multiplyScalar(0.85).addScaledVector(v.fwd, -3).add(new THREE.Vector3((Math.random() - 0.5) * 1.5, 1.2, (Math.random() - 0.5) * 1.5));
+    const p = this.packages.spawn('large', pos, vel, { stray: true });
+    p.dropped = true;
+    p.ang.set(-3 - Math.random() * 3, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2);
+    this.dropCd = CONFIG.police.dropCooldown;
+    this.remaining--;
+    this.stats.boxesDropped++;
+    v.setRemaining(this.remaining, CONFIG.totalPackages);
+    this.hud.setPackages(this.remaining, CONFIG.totalPackages, PACKAGE_TYPES[this.nextType].name);
+    play('whoosh', { vol: 0.6, arg: 0.3 });
+    play('thudHeavy', { pos, vol: 0.5 });
+    if (this.remaining === 0) { this.endT = 0; this.hud.setHint('That\'s the last one.'); this.hintT = 4; }
+  }
+
+  makePoliceEvents() {
+    const say = (text, pos, cls = 'bad', life = 1.6) => this.popups.add(text, pos, cls, { life });
+    return {
+      onCopSpawn: (c, first) => {
+        if (first && !this.copHintShown) {
+          this.copHintShown = true;
+          this.hud.setHint('Cops on your tail! Rear doors are open: S / \u2193 / Space drops a box on them.');
+          this.hintT = 6;
+        }
+      },
+      onCopHit: (c) => { this.chaos('copDent', tmp.copy(c.pos).setY(3), null); },
+      onCopWreck: (c, cause) => {
+        this.stats.copsWrecked++;
+        this.addShake(0.25);
+        const label = { box: 'Cruiser: boxed out!', spikes: 'Own spike strip!', roadblock: 'Cruiser: pancaked', throw: 'Cruiser: off the road' }[cause];
+        this.chaos('copWreck', tmp.copy(c.pos).setY(3.5), null, label);
+      },
+      onRam: () => {
+        this.stats.rams++;
+        this.addShake(0.7);
+        this.hud.flashScreen('rgba(255,42,42,0.25)');
+        say('RAMMED!', tmp.copy(this.van.pos).setY(4.5));
+      },
+      onSpikes: () => {
+        this.stats.spikesHit++;
+        this.addShake(0.8);
+        this.hud.flashScreen('rgba(255,42,42,0.25)');
+        say('Tires: shredded', tmp.copy(this.van.pos).setY(4.5));
+      },
+      onRoadblock: () => {
+        this.stats.roadblocksHit++;
+        this.addShake(1.2);
+        this.slowmo = 0.7;
+        this.hud.flashScreen('rgba(255,255,255,0.45)');
+        say('THROUGH THE ROADBLOCK', tmp.copy(this.van.pos).setY(5), 'chaos', 2);
+      },
+      onWarn: (text, pos) => {
+        say(text, pos, 'honk', 2.2);
+        if (!this.lanesUsed || Math.random() < 0.4) { this.hud.setHint(`${text} Switch lanes with A / D or \u2190 / \u2192.`); this.hintT = 3.5; }
+        play('buzzer', { vol: 0.4 });
+      },
+      onDoors: (open) => { this.wanted.setDrop(open); if (open) play('thud', { pos: this.van.pos, vol: 0.4 }); },
+      onBusted: () => this.bust(),
+    };
+  }
+
+  onStarUp(n) {
+    const lines = ['', 'A complaint has been filed.', 'The neighbors called the cops.', 'Spike strips authorized.', 'SWAT is en route.', 'EVERYONE wants a word with you.'];
+    this.hud.showBanner('\u2605'.repeat(n), Math.min(3, n - 1));
+    this.hud.setHint(lines[n] || ''); this.hintT = 3.5;
+    this.hud.flashScreen('rgba(42,107,255,0.22)');
+    play('buzzer', { vol: 0.5 });
+  }
+
+  bust() {
+    if (this.state !== 'playing') return;
+    this.stats.busted = true;
+    this.state = 'ending';
+    this.endT = 0;
+    this.van.stopping = true;
+    this.slowmo = 1.2;
+    this.hud.showBanner('BUSTED!', 3);
+    this.hud.flashScreen('rgba(255,42,42,0.4)');
+    this.hud.setHint('Pulled over. Corporate has been notified.'); this.hintT = 5;
+    play('screech', { vol: 1, arg: 1.4 });
+    this.addShake(0.6);
   }
 
   hidePreview() { this.dots.visible = false; this.ring.visible = false; }
@@ -286,6 +410,7 @@ export class Game {
     const mult = this.combo.multiplier;
     const pts = Math.round(def.pts * mult);
     this.stats.chaosScore += pts;
+    if (this.complaints?.add(pts) && this.state === 'playing') this.onStarUp(this.complaints.stars);
     this.stats.maxCombo = Math.max(this.stats.maxCombo, this.combo.count);
     if (house) {
       const m = this.stats.houseChaos;
@@ -523,6 +648,15 @@ export class Game {
 
   onCar(p, car, info) {
     if (p.def.fragile && !p.shattered) this.shatterFragile(p, 'elsewhere', null);
+    if (car.kind === 'cop') {
+      if (info.speed < 3 || p.dropped) return;
+      play('crunch', { pos: car.pos, vol: 1 });
+      this.particles.burst('paint', tmp2.copy(p.pos), 6, { speed: 2.5, up: 2.5 });
+      if (car.dents < 5 && !car.wrecked) car.dent(info.lx, info.lz, info.y, info.zone !== 'side');
+      if (info.zone === 'windshield' && car.crack()) play('glass', { pos: car.pos, vol: 0.6 });
+      this.police.hitByPackage(car, p, info);
+      return;
+    }
     if (info.speed < 3) { play('thud', { pos: p.pos, vol: 0.4 }); return; }
     const pos = tmp.copy(car.pos).setY(3);
     const house = this.classify(car.pos).house || this.nearestHouse(car.pos);
@@ -597,12 +731,16 @@ export class Game {
     this.traffic.update(dt, this.time, this.van, this.state === 'playing');
     this.peds.update(dt, this.time, this.van);
     this.packages.update(dt);
+    this.police.update(dt, this.time, this.van, this.state === 'playing');
+    this.dropCd = Math.max(0, this.dropCd - dt);
     this.particles.update(dt);
     this.hood.update(dt, this.time);
     this.combo.update(dt);
     this.popups.update(realDt);
     this.hud.setScores(this.stats.deliveryScore, this.stats.chaosScore);
     this.hud.setCombo(this.combo.count, this.combo.timer / CONFIG.combo.window, this.combo.multiplier);
+    this.wanted.setStars(this.complaints.stars, this.complaints.progress);
+    this.wanted.setBust(this.police.bust, this.police.chasers.length > 0);
 
     if (this.state === 'playing' && this.endT >= 0) {
       this.endT += dt;
@@ -679,6 +817,10 @@ export class Game {
     for (const p of this.packages.list) if (!p.evaluated && p.state !== 'gone') this.evaluate(p);
     this.state = 'report';
     this.stats.endTime = performance.now();
+    this.stats.stars = this.complaints.stars;
+    this.stats.complaints = Math.round(this.complaints.points);
+    this.police.dispose();
+    this.wanted.setDrop(false);
     stopEngine();
     this.traffic.stopAllAlarms();
     this.hud.setHint('');
@@ -691,7 +833,10 @@ export class Game {
     const yawOff = 0.7; // ~40° to the right of the van's heading
     const dir = tmp.copy(v.fwd).multiplyScalar(Math.cos(yawOff)).addScaledVector(v.right, Math.sin(yawOff));
     const reportView = this.state === 'report';
-    const back = reportView ? 16 : 11, up = reportView ? 12 : 8.5, side = reportView ? 4 : 3.2;
+    // pull back a little while cops are chasing so the pursuers stay in view
+    const chasing = !reportView && this.police?.chasers.some((c) => this.route.delta(v.s, c.s) > -40) ? 1 : 0;
+    this.camChase = (this.camChase || 0) + (chasing - (this.camChase || 0)) * Math.min(1, dt * 1.5);
+    const back = reportView ? 16 : 11 + this.camChase * 5, up = reportView ? 12 : 8.5 + this.camChase * 2.5, side = reportView ? 4 : 3.2;
     // sit behind the van, a little to the passenger side, so the open door and the houses are both in view
     const desired = tmp2.copy(v.pos).addScaledVector(v.fwd, -back).addScaledVector(v.right, side).add(new THREE.Vector3(0, up, 0));
     if (!this.camPos) { this.camPos = desired.clone(); this.camLook = v.pos.clone(); }

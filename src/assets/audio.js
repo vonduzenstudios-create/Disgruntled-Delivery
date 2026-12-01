@@ -240,3 +240,31 @@ export function startEngine() {
 }
 export function setEngine(speed) { engine?.set(speed); }
 export function stopEngine() { engine?.stop(); engine = null; }
+
+// ── police siren loop (one shared loop; volume follows the nearest cop) ─────
+export function startSiren() {
+  if (!ctx) return null;
+  if (buffers.siren) {
+    const h = playBuffer('siren', 0, null, { loop: true });
+    return { set: (v) => { h.gain.gain.setTargetAtTime(0.35 * v, ctx.currentTime, 0.1); }, stop: h.stop };
+  }
+  // classic wail: a triangle swept up and down by a slow LFO
+  const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = 950;
+  const lfo = ctx.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 0.32;
+  const lfoGain = ctx.createGain(); lfoGain.gain.value = 380;
+  lfo.connect(lfoGain); lfoGain.connect(o.frequency);
+  const o2 = ctx.createOscillator(); o2.type = 'square'; o2.frequency.value = 475;
+  lfoGain.connect(o2.frequency);
+  const o2g = ctx.createGain(); o2g.gain.value = 0.25;
+  const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 2200;
+  const g = ctx.createGain(); g.gain.value = 0.0001;
+  o.connect(f); o2.connect(o2g); o2g.connect(f); f.connect(g); g.connect(sfxBus);
+  o.start(); o2.start(); lfo.start();
+  return {
+    set: (v) => { g.gain.setTargetAtTime(Math.max(0.0001, 0.07 * v), ctx.currentTime, 0.1); },
+    stop: () => {
+      g.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.15);
+      setTimeout(() => { try { o.stop(); o2.stop(); lfo.stop(); } catch (_) {} }, 600);
+    },
+  };
+}

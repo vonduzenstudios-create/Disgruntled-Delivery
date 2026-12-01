@@ -12,9 +12,9 @@ const dentGeo = new THREE.SphereGeometry(0.32, 8, 6);
 const dentMat = new THREE.MeshStandardMaterial({ color: '#2b2b2b', roughness: 0.6, transparent: true, opacity: 0.55 });
 
 export class Car {
-  constructor(scene, kind) {
-    this.kind = kind; // parked | loop | cross
-    this.group = makeModel('car');
+  constructor(scene, kind, modelKey = 'car') {
+    this.kind = kind; // parked | loop | cross | cop
+    this.group = makeModel(modelKey);
     this.parts = this.group.userData.parts || {};
     scene.add(this.group);
     this.pos = new THREE.Vector3();
@@ -183,36 +183,17 @@ export class Traffic {
   update(dt, time, van, playing) {
     const { halfW: W, halfH: H } = CONFIG.world;
 
-    // ── the van's own aggression: overtaking slow cars ──
+    // The player picks the van's lane now (A/D, arrow keys). The van still
+    // brakes for whatever is sitting in its lane; police are handled in police.js.
     if (playing) {
-      let ahead = null;
-      for (const c of this.loopCars) {
-        const d = this.route.delta(van.s, c.s);
-        if (d > 0 && d < 24 && Math.abs(c.lane - van.laneTarget) < 2 && (!ahead || d < ahead.d)) ahead = { c, d };
-      }
-      if (ahead && !van.overtaking && van.laneTarget > 0) {
-        van.laneTarget = -LANE;
-        van.overtaking = ahead.c;
-      }
-      if (van.overtaking) {
-        const d = this.route.delta(van.s, van.overtaking.s);
-        if (d < -7.5) {
-          // cut back in right in front of them
-          van.laneTarget = LANE;
-          const victim = van.overtaking;
-          van.overtaking = null;
-          if (victim.honk(3)) this.events.onHonk(victim);
-          victim.speed *= 0.5;
-        }
-      }
       // brake hard for anything sitting directly in the van's path
       van.brakeTarget = null;
       for (const c of this.cars) {
-        if (c.kind === 'parked') continue;
+        if (c.kind === 'parked' || c.kind === 'cop') continue;
         const dx = c.pos.x - van.pos.x, dz = c.pos.z - van.pos.z;
         const a = dx * van.fwd.x + dz * van.fwd.z;
         const lat = Math.abs(dx * van.right.x + dz * van.right.z);
-        if (a > 2 && a < 11 && lat < 2.3 && c !== van.overtaking) {
+        if (a > 2 && a < 11 && lat < 2.3) {
           van.brakeTarget = Math.max(0, c.speed * 0.6);
           if (!this.braking) { this.braking = true; this.events.onVanHardBrake(); }
         }

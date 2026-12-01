@@ -46,10 +46,11 @@ const WHEELS = ['wheel-front-left', 'wheel-front-right', 'wheel-back-left', 'whe
 
 export const MODEL_OVERRIDES = {
   // ── Keys the game uses today ──────────────────────────────────────────────
-  van: {              // parts: none required. Package pile is drawn separately.
+  van: {              // parts: rear_door_l, rear_door_r (hinge pivots). Package pile is drawn separately.
     url: `${CAR_KIT}/delivery.glb`, fit: { z: 5.8 }, offset: [0, 0, 0.3],
     texture: `${CAR_KIT}/Textures/colormap-amazone.png`, // Kenney green swapped for Amazone teal
     parts: { wheels: WHEELS }, slotOffset: [0, -0.35, 0],
+    keep: ['rear_door_l', 'rear_door_r', 'rear_interior'], // placeholder barn doors, shown only while open
   },
   house: null,        // lot-space model, street toward -Z. parts: window_0, window_1, door
   packageEnvelope: null,
@@ -66,6 +67,13 @@ export const MODEL_OVERRIDES = {
     parts: { legL: 'leg-left', legR: 'leg-right', armL: 'arm-left', armR: 'arm-right', head: 'head', upper: 'torso' },
   },
   dog: { url: `${K}/cube-pets/animal-dog.glb`, fit: { y: 0.95 } },
+  copCar: {           // parts: lightbar (kept from the placeholder so it can flash)
+    url: `${CAR_KIT}/police.glb`, fit: { z: 4.4 }, parts: { wheels: WHEELS }, keep: ['lightbar'],
+  },
+  swatVan: null,
+  spikeStrip: null,   // centred on the lane, spanning X
+  barrier: null,
+  helicopter: null,   // parts: rotor
   gnome: null,
   mailbox: null,
   flowerpot: { url: `${SUBURBAN}/planter.glb`, fit: { x: 0.8 } },
@@ -107,4 +115,5 @@ export const SOUND_OVERRIDES = {
   buzzer: null,
   engine: null,       // should loop seamlessly
   crunch: null,
+  siren: null,        // should loop seamlessly
 };
