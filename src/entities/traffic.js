@@ -98,6 +98,7 @@ export class Traffic {
   constructor(scene, route, hood, events) {
     this.scene = scene;
     this.route = route;
+    this.hood = hood;
     this.events = events;
     this.cars = [];
     this.sample = {};
@@ -109,36 +110,38 @@ export class Traffic {
       c.sync();
       this.cars.push(c);
     }
-    // slow cars sharing the route
+    // cars sharing the route: same direction in both lanes, plus oncoming
+    // traffic in the other two. Busier downtown.
     this.loopCars = [];
-    for (let i = 0; i < 3; i++) {
+    const lanes = CONFIG.world.lanes;
+    const spawn = (s, dir) => {
       const c = new Car(scene, 'loop');
-      c.s = route.length * (0.22 + i * 0.29);
-      c.lane = LANE;
-      c.cruise = 6 + Math.random() * 1.5;
+      c.s = s;
+      c.dir = dir;
+      c.lane = dir * lanes[Math.random() < 0.5 ? 0 : 1];
+      c.cruise = dir > 0 ? 6 + Math.random() * 2 : 8 + Math.random() * 3;
       c.speed = c.cruise;
       this.loopCars.push(c);
       this.cars.push(c);
+    };
+    for (let s = 90; s < route.length - 20; s += 70 + Math.random() * 60) {
+      const city = route.zoneAt(s).district === 'city';
+      if (Math.random() < (city ? 0.75 : 0.35)) spawn(s, 1);
+      if (Math.random() < (city ? 0.9 : 0.45)) spawn(s + 30, -1);
     }
-    // cross traffic on the two cross streets
-    const { halfW: W, halfH: H, crossExtend: CE } = CONFIG.world;
+    // cross traffic: both directions on every cross street
     this.crossCars = [];
-    const lines = [
-      { axis: 'z', fixed: 0, min: -H - CE, max: H + CE, sign: 1 },
-      { axis: 'z', fixed: 0, min: -H - CE, max: H + CE, sign: -1 },
-      { axis: 'x', fixed: 0, min: -W - CE, max: W + CE, sign: 1 },
-      { axis: 'x', fixed: 0, min: -W - CE, max: W + CE, sign: -1 },
-      { axis: 'z', fixed: 0, min: -H - CE, max: H + CE, sign: 1 },
-      { axis: 'x', fixed: 0, min: -W - CE, max: W + CE, sign: -1 },
-    ];
-    for (const ln of lines) {
-      const c = new Car(scene, 'cross');
-      c.line = ln;
-      c.t = ln.min + Math.random() * (ln.max - ln.min);
-      c.cruise = 9 + Math.random() * 2;
-      c.speed = c.cruise;
-      this.crossCars.push(c);
-      this.cars.push(c);
+    for (const st of hood.crossStreets) {
+      const n = st.district === 'city' ? 3 : 2;
+      for (let i = 0; i < n; i++) {
+        const c = new Car(scene, 'cross');
+        c.line = { axis: st.axis, fixed: st.at, min: st.min, max: st.max, sign: i % 2 ? -1 : 1, street: st };
+        c.t = st.min + Math.random() * (st.max - st.min);
+        c.cruise = 9 + Math.random() * 2;
+        c.speed = c.cruise;
+        this.crossCars.push(c);
+        this.cars.push(c);
+      }
     }
     this.directed = new Set();
     this.reset();
@@ -152,13 +155,14 @@ export class Traffic {
   placeLoop(c) {
     const p = this.route.sample(c.s, this.sample);
     c.pos.set(p.x + p.rx * c.lane, 0, p.z + p.rz * c.lane);
-    c.yaw = Math.atan2(p.tx, p.tz);
+    c.yaw = Math.atan2(p.tx, p.tz) + (c.dir < 0 ? Math.PI : 0);
   }
   placeCross(c) {
     const ln = c.line;
     // drive on the right: lane offset to the right of travel direction
-    if (ln.axis === 'z') { c.pos.set(-ln.sign * LANE, 0, c.t); c.yaw = ln.sign > 0 ? 0 : Math.PI; }
-    else { c.pos.set(c.t, 0, ln.sign * LANE); c.yaw = ln.sign > 0 ? Math.PI / 2 : -Math.PI / 2; }
+    const lane = LANE;
+    if (ln.axis === 'z') { c.pos.set(ln.fixed - ln.sign * lane, 0, c.t); c.yaw = ln.sign > 0 ? 0 : Math.PI; }
+    else { c.pos.set(c.t, 0, ln.fixed + ln.sign * lane); c.yaw = ln.sign > 0 ? Math.PI / 2 : -Math.PI / 2; }
   }
 
   // Is something in front of car c? returns {dist, other} or null
@@ -169,6 +173,7 @@ export class Traffic {
     const look = 6 + c.speed * 1.1;
     const check = (o, opos) => {
       const dx = opos.x - c.pos.x, dz = opos.z - c.pos.z;
+      if (Math.abs(dx) > 40 || Math.abs(dz) > 40) return;
       const ahead = dx * f.x + dz * f.z;
       if (ahead <= 0.5 || ahead > look) return;
       const lat = Math.abs(dx * rx + dz * rz);
@@ -181,8 +186,6 @@ export class Traffic {
   }
 
   update(dt, time, van, playing) {
-    const { halfW: W, halfH: H } = CONFIG.world;
-
     // The player picks the van's lane now (A/D, arrow keys). The van still
     // brakes for whatever is sitting in its lane; police are handled in police.js.
     if (playing) {
@@ -191,6 +194,7 @@ export class Traffic {
       for (const c of this.cars) {
         if (c.kind === 'parked' || c.kind === 'cop') continue;
         const dx = c.pos.x - van.pos.x, dz = c.pos.z - van.pos.z;
+        if (Math.abs(dx) > 20 || Math.abs(dz) > 20) continue;
         const a = dx * van.fwd.x + dz * van.fwd.z;
         const lat = Math.abs(dx * van.right.x + dz * van.right.z);
         if (a > 2 && a < 11 && lat < 2.3) {
@@ -212,16 +216,18 @@ export class Traffic {
       }
     }
 
-    // ── loop cars ──
+    // ── route cars (both directions) ──
     for (const c of this.loopCars) {
       const b = this.blocker(c, van);
       c.targetSpeed = c.cruise;
       if (c.ignoreT > 0) c.ignoreT -= dt;
       else if (b) c.targetSpeed = b.dist < 5 ? 0 : Math.min(c.cruise, (b.other.speed || 0) * 0.8);
-      const dc = this.route.distToCorner(c.s);
-      if (dc < 12) c.targetSpeed = Math.min(c.targetSpeed, 5);
+      if (c.dir > 0) {
+        const dc = this.route.distToCorner(c.s);
+        if (dc < 12) c.targetSpeed = Math.min(c.targetSpeed, 5);
+      }
       this.drive(c, dt);
-      c.s += c.speed * dt;
+      c.s += c.speed * dt * (c.dir || 1);
       this.placeLoop(c);
       c.sync();
     }
@@ -230,14 +236,12 @@ export class Traffic {
     for (const c of this.crossCars) {
       const ln = c.line;
       c.targetSpeed = c.cruise;
-      // stop line logic at the loop intersections when the van is coming
-      const stops = ln.axis === 'z' ? [-H, H] : [-W, W];
-      for (const sv of stops) {
-        const distToLine = (sv - c.t) * ln.sign - 10; // stop 10m before the crossing
+      // stop before the route when the van is coming
+      for (const cr of ln.street.crossings) {
+        const distToLine = (cr.t - c.t) * ln.sign - (cr.half + 2); // stop short of the crossing
         if (distToLine < -9 || distToLine > 30) continue;
-        const ix = ln.axis === 'z' ? 0 : sv, iz = ln.axis === 'z' ? sv : 0;
-        const vd = Math.hypot(van.pos.x - ix, van.pos.z - iz);
-        if (vd < 26 && distToLine > -2) {
+        const vd = Math.hypot(van.pos.x - cr.x, van.pos.z - cr.z);
+        if (vd < 28 && distToLine > -2) {
           c.targetSpeed = 0;
           c.hardBrake = true;
           if (c.speed > 4 && !c.slammed) {
@@ -261,7 +265,13 @@ export class Traffic {
       c.hardBrake = false;
     }
 
-    for (const c of this.cars) c.updateFx(dt, time);
+    // far-away cars aren't drawn (fog hides them anyway)
+    const vd = CONFIG.world.viewDistance;
+    for (const c of this.cars) {
+      const dx = c.pos.x - van.pos.x, dz = c.pos.z - van.pos.z;
+      c.group.visible = dx * dx + dz * dz < vd * vd;
+      if (c.group.visible || c.alarmT > 0) c.updateFx(dt, time);
+    }
   }
 
   drive(c, dt) {
@@ -273,14 +283,15 @@ export class Traffic {
   }
 
   directCrossCar(it, van) {
-    // which cross street crosses here?
-    const axis = Math.abs(it.x) < 1 ? 'z' : 'x';
-    const fixed = axis === 'z' ? it.z : it.x;
-    const candidates = this.crossCars.filter((c) => c.line.axis === axis && c.pos.distanceTo(van.pos) > 45);
+    const st = it.street;
+    if (!st) return;
+    const candidates = this.crossCars.filter((c) => c.line.street === st && c.pos.distanceTo(van.pos) > 45);
     if (!candidates.length) return;
     const c = candidates[Math.floor(Math.random() * candidates.length)];
-    // come from inside the loop (the van's right side) so the player sees it
-    const inward = -(Math.sign(fixed) || 1);
+    const fixed = st.axis === 'z' ? it.z : it.x; // where the route sits along this street
+    // come from the van's right side so the player sees it
+    const along = st.axis === 'z' ? van.right.z : van.right.x;
+    const inward = Math.sign(along) || 1;
     c.line = { ...c.line, sign: -inward };
     c.t = fixed + inward * (30 + Math.random() * 6);
     c.speed = c.cruise;

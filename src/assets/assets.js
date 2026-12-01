@@ -6,7 +6,10 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { MODEL_OVERRIDES } from './manifest.js';
-import { builders } from './procedural.js';
+import { builders as baseBuilders } from './procedural.js';
+import { cityBuilders } from './cityModels.js';
+
+const builders = { ...baseBuilders, ...cityBuilders };
 
 // key -> { cfg, variants: [{ url, scene, size }] }
 const loaded = {};

@@ -10,7 +10,6 @@
 import * as THREE from 'three';
 import { CONFIG, PACKAGE_TYPES } from './config.js';
 
-const L = CONFIG.lot;
 const tmp = new THREE.Vector3();
 
 // Tunables (kept here so the throw feel can be tweaked in one place).
@@ -52,6 +51,7 @@ export function gatherTargets(world, center) {
 
   for (const h of world.hood.houses) {
     if ((h.origin.x - center.x) ** 2 + (h.origin.z - center.z) ** 2 > (AIM.range + 30) ** 2) continue;
+    const L = h.lot || CONFIG.lot; // suburban house or downtown shop / apartment
     const wantsIt = h.status === 'order' || h.status === 'missed';
     // porch: aim at the front half so the package stops against the door
     const porch = h.toWorld(0, L.porch.h, L.porch.z0 + (L.porch.z1 - L.porch.z0) * 0.4);

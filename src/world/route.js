@@ -1,55 +1,93 @@
-// The van's fixed route: a rounded rectangle driven clockwise (seen from
-// above with +X east and +Z south), so the van's right side always faces the
-// inside of the loop, where the customers' houses are.
+// The van's fixed route: a closed loop of straight legs joined by rounded
+// corners, built from the waypoints in layout.js. Driven clockwise (seen from
+// above with +X east and +Z south), so the van's right side faces the inside
+// of the loop. Positive lane offsets are to the right of the centreline.
 import { CONFIG } from '../config.js';
+import { LAYOUT } from './layout.js';
 
 export class Route {
-  constructor() {
-    const { halfW: W, halfH: H, cornerRadius: R } = CONFIG.world;
-    this.W = W; this.H = H; this.R = R;
+  constructor(layout = LAYOUT) {
+    const R = CONFIG.world.cornerRadius;
+    this.R = R;
+    const P = layout.waypoints;
+    const n = P.length;
+    const norm = (x, z) => { const l = Math.hypot(x, z); return { x: x / l, z: z / l }; };
+
+    // Corner fillets: where each corner's arc starts and ends.
+    const corners = P.map((p, i) => {
+      const a = P[(i - 1 + n) % n], b = P[(i + 1) % n];
+      const dIn = norm(p[0] - a[0], p[1] - a[1]);
+      const dOut = norm(b[0] - p[0], b[1] - p[1]);
+      const cross = dIn.x * dOut.z - dIn.z * dOut.x;
+      const turn = Math.acos(Math.max(-1, Math.min(1, dIn.x * dOut.x + dIn.z * dOut.z)));
+      const t = R * Math.tan(turn / 2);
+      const sign = cross >= 0 ? 1 : -1; // +1 = right turn (angle increases)
+      const A = { x: p[0] - dIn.x * t, z: p[1] - dIn.z * t };
+      const B = { x: p[0] + dOut.x * t, z: p[1] + dOut.z * t };
+      const rIn = { x: -dIn.z, z: dIn.x };
+      const C = { x: A.x + rIn.x * R * sign, z: A.z + rIn.z * R * sign };
+      const a0 = Math.atan2(A.z - C.z, A.x - C.x);
+      return { A, B, C, a0, a1: a0 + sign * turn, sign, t, x: p[0], z: p[1] };
+    });
+
+    // Segments start with leg 0's straight (so s = 0 is the start of leg 0).
     const segs = [];
-    const line = (x0, z0, x1, z1) => segs.push({ kind: 'line', x0, z0, x1, z1, len: Math.hypot(x1 - x0, z1 - z0) });
-    const arc = (cx, cz, a0, a1) => segs.push({ kind: 'arc', cx, cz, a0, a1, len: Math.abs(a1 - a0) * R });
-    line(-W + R, -H, W - R, -H);
-    arc(W - R, -H + R, -Math.PI / 2, 0);
-    line(W, -H + R, W, H - R);
-    arc(W - R, H - R, 0, Math.PI / 2);
-    line(W - R, H, -W + R, H);
-    arc(-W + R, H - R, Math.PI / 2, Math.PI);
-    line(-W, H - R, -W, -H + R);
-    arc(-W + R, -H + R, Math.PI, Math.PI * 1.5);
+    this.edges = [];
+    for (let i = 0; i < n; i++) {
+      const c0 = corners[i], c1 = corners[(i + 1) % n];
+      const legLen = Math.hypot(c1.x - c0.x, c1.z - c0.z);
+      const line = { kind: 'line', x0: c0.B.x, z0: c0.B.z, x1: c1.A.x, z1: c1.A.z };
+      line.len = Math.hypot(line.x1 - line.x0, line.z1 - line.z0);
+      segs.push(line);
+      const dx = (c1.x - c0.x) / legLen, dz = (c1.z - c0.z) / legLen;
+      // A leg: "along" is measured from its starting waypoint.
+      this.edges.push({
+        index: i, line, trimStart: c0.t, trimEnd: c1.t, len: legLen,
+        origin: { x: c0.x, z: c0.z }, end: { x: c1.x, z: c1.z },
+        dir: { x: dx, z: dz }, right: { x: -dz, z: dx },
+        zones: layout.legs[i]?.zones || [],
+      });
+      segs.push({ kind: 'arc', cx: c1.C.x, cz: c1.C.z, a0: c1.a0, a1: c1.a1, sign: c1.sign, len: Math.abs(c1.a1 - c1.a0) * R, corner: c1 });
+    }
     let s = 0;
     for (const sg of segs) { sg.s0 = s; s += sg.len; }
     this.segs = segs;
     this.length = s;
+    for (const e of this.edges) {
+      e.s0 = e.line.s0 - e.trimStart; // s of the (virtual) starting waypoint
+      e.name = e.zones[0]?.name || `Leg ${e.index}`;
+    }
 
-    // The four streets of the loop. `origin` is where each street crosses the
-    // central cross street; lot "along" coordinates are measured from there.
-    const names = ['Maple St', 'Oak Ave', 'Elm St', 'Birch Ln'];
-    const lines = segs.filter((g) => g.kind === 'line');
-    this.edges = lines.map((g, i) => {
-      const dx = (g.x1 - g.x0) / g.len, dz = (g.z1 - g.z0) / g.len;
-      const half = (i % 2 === 0 ? W : H);
-      return {
-        index: i, name: names[i],
-        origin: { x: (g.x0 + g.x1) / 2, z: (g.z0 + g.z1) / 2 },
-        dir: { x: dx, z: dz },
-        right: { x: -dz, z: dx },
-        s0: g.s0 + g.len / 2,
-        half,
-      };
-    });
-
-    // Intersections the van blasts through: the middle of every street (where
-    // the cross streets are) and every corner.
+    // Intersections the van blasts through: corners plus wherever a cross
+    // street meets the route. Filled in by the world builder via addCrossing().
     this.intersections = [];
-    for (const e of this.edges) this.intersections.push({ s: e.s0, x: e.origin.x, z: e.origin.z, cross: true, edge: e.index });
     for (const g of segs.filter((q) => q.kind === 'arc')) {
-      const am = (g.a0 + g.a1) / 2;
-      this.intersections.push({ s: g.s0, x: g.cx + Math.cos(am) * R * 1.41, z: g.cz + Math.sin(am) * R * 1.41, cross: false });
+      this.intersections.push({ s: g.s0 + g.len / 2, x: g.corner.x, z: g.corner.z, cross: false, corner: true });
     }
     this.intersections.sort((a, b) => a.s - b.s);
   }
+
+  addCrossing(it) {
+    this.intersections.push(it);
+    this.intersections.sort((a, b) => a.s - b.s);
+  }
+
+  // Which zone (district) is at route distance s? Corners count as the
+  // district of the leg they lead into.
+  zoneAt(s) {
+    s = this.wrap(s);
+    for (const e of this.edges) {
+      const along = s - e.s0;
+      if (along >= -e.trimStart && along <= e.len + 1e-6) {
+        for (const z of e.zones) if (along >= z.from - 1 && along <= z.to + 1) return z;
+        return e.zones[e.zones.length - 1];
+      }
+    }
+    return this.edges[0].zones[0];
+  }
+
+  // Route distance of a point on a leg (given its along distance).
+  sOnEdge(edge, along) { return this.wrap(edge.s0 + along); }
 
   wrap(s) { return ((s % this.length) + this.length) % this.length; }
 
@@ -68,8 +106,8 @@ export class Route {
       const a = sg.a0 + (sg.a1 - sg.a0) * t;
       out.x = sg.cx + Math.cos(a) * this.R;
       out.z = sg.cz + Math.sin(a) * this.R;
-      out.tx = -Math.sin(a); out.tz = Math.cos(a);
-      out.curve = 1 / this.R;
+      out.tx = -Math.sin(a) * sg.sign; out.tz = Math.cos(a) * sg.sign;
+      out.curve = sg.sign / this.R;
     }
     out.rx = -out.tz; out.rz = out.tx;
     return out;

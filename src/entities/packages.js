@@ -124,10 +124,12 @@ export class PackageSystem {
   groundHeightAt(p, houses) {
     for (const house of houses) {
       house.toLocal(p.pos, loc);
-      const pr = L.porch;
+      const pr = (house.lot || L).porch;
       if (loc.x > pr.x0 && loc.x < pr.x1 && loc.z > pr.z0 && loc.z < pr.z1 + 0.2) return pr.h;
     }
-    return 0;
+    // off the side of a bridge: down into the river (and under the surface)
+    const g = this.world.hood.groundAt?.(p.pos.x, p.pos.z) ?? 0;
+    return g < 0 ? g - 1.5 : g;
   }
 
   step(p, dt, houses) {
@@ -234,8 +236,9 @@ export class PackageSystem {
 
   // Returns true if the package is finished for this step (absorbed/stuck).
   collideHouse(p, house, prevPos) {
+    const L = house.lot || CONFIG.lot;
     house.toLocal(p.pos, loc);
-    if (loc.z < 9 || loc.z > 32 || Math.abs(loc.x) > L.width / 2 + 1) {
+    if (loc.z < L.yardZ0 - 1 || loc.z > L.backZ + 1 || Math.abs(loc.x) > L.width / 2 + 1) {
       return false;
     }
     house.toLocal(prevPos, locPrev);

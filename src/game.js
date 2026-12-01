@@ -19,7 +19,6 @@ import { skyTexture, brokenWindowTexture } from './assets/textures.js';
 import { mat } from './assets/procedural.js';
 import { play, setListener, startEngine, setEngine, stopEngine } from './assets/audio.js';
 
-const L = CONFIG.lot;
 const UP = new THREE.Vector3(0, 1, 0);
 const tmp = new THREE.Vector3();
 const tmp2 = new THREE.Vector3();
@@ -38,7 +37,7 @@ export class Game {
     r.toneMappingExposure = 1.05;
     r.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer = r;
-    this.camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.3, 380);
+    this.camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.3, 450);
     this.hud = new HUD();
     this.wanted = new WantedHUD({ onLane: (d) => this.changeLane(d), onDrop: () => this.dropPackage() });
     this.popups = new Popups(document.getElementById('popups'), this.camera);
@@ -69,7 +68,7 @@ export class Game {
     const scene = new THREE.Scene();
     this.scene = scene;
     scene.background = skyTexture();
-    scene.fog = new THREE.Fog('#f6c99a', 110, 330);
+    scene.fog = new THREE.Fog('#f6c99a', 130, 400);
 
     const hemi = new THREE.HemisphereLight('#bfe3ff', '#6b8f3a', 0.85);
     scene.add(hemi);
@@ -87,6 +86,7 @@ export class Game {
     this.route = new Route();
     this.hood = new Neighborhood(scene, this.route);
     this.van = new Van(scene, this.route);
+    this.hood.focus = this.van.pos;
     this.peds = new Pedestrians(scene, this.hood);
     const events = this.makeEvents();
     this.traffic = new Traffic(scene, this.route, this.hood, events);
@@ -138,9 +138,9 @@ export class Game {
       const ahead = this.route.delta(this.van.s, h.s);
       if (initial) {
         // nothing behind the van at the start, so nobody is "missed" instantly
-        h.setStatus(Math.random() < 0.55 && (ahead > 25 || ahead < -150) ? 'order' : 'none');
+        h.setStatus(Math.random() < (h.lot?.orderChance ?? 0.55) && (ahead > 25 || ahead < -150) ? 'order' : 'none');
       } else if (h.status !== 'order' && (ahead > 40 || ahead < -120)) {
-        const chance = h.status === 'none' ? 0.4 : h.status === 'missed' ? 0.5 : 0.3;
+        const chance = (h.lot?.orderChance ?? 0.55) * (h.status === 'none' ? 0.75 : h.status === 'missed' ? 0.9 : 0.55);
         if (Math.random() < chance) h.setStatus('order');
         else if (h.status !== 'none') h.setStatus('none');
       }
@@ -428,6 +428,7 @@ export class Game {
   // Which lot (and which part of it) is this point in?
   classify(pos) {
     for (const h of this.hood.housesNear(pos.x, pos.z, 5)) {
+      const L = h.lot || CONFIG.lot;
       h.toLocal(pos, loc);
       if (Math.abs(loc.x) > L.width / 2 || loc.z < L.yardZ0 - 0.5 || loc.z > L.backZ + 4) continue;
       const pr = L.porch;
@@ -523,6 +524,7 @@ export class Game {
   }
 
   onWindow(p, house, i) {
+    const L = house.lot || CONFIG.lot;
     const w = L.windows[i];
     const pos = house.toWorld(w.x, (w.y0 + w.y1) / 2, L.body.z0);
     if (!house.brokenWindows[i]) {
@@ -634,6 +636,14 @@ export class Game {
         topple(1.25, 0.5);
         this.particles.burst('paint', tmp2.copy(p.pos).setY(0.6), 10, { speed: 3, up: 2.5 });
         this.chaos('fence', tmp.copy(p.pos).setY(2), b.house);
+        break;
+      default: // downtown street furniture: newsBox, sandwichBoard, cafeTable, planter
+        play('crunch', { pos: b.pos, vol: 0.9 }); play('thud', { pos: b.pos, vol: 0.6 });
+        topple(Math.PI / 2, 0.5);
+        this.particles.burst(b.type === 'planter' ? 'dirt' : 'paint', tmp2.copy(b.pos).setY(b.y0 + 0.6), 12, { speed: 3, up: 3 });
+        if (b.type === 'planter') this.particles.burst('leaf', tmp2.copy(b.pos).setY(1), 10, { speed: 2, up: 3 });
+        if (b.type === 'newsBox') this.particles.burst('trash', tmp2.copy(b.pos).setY(0.9), 12, { speed: 3, up: 3 });
+        if (CONFIG.chaos[b.type]) this.chaos(b.type, at, b.house);
         break;
     }
   }
@@ -785,7 +795,7 @@ export class Game {
     }
     for (const sign of this.hood.stopSigns) {
       if (v.crossed(sign.s) && this.state === 'playing') {
-        this.chaos('stopSign', tmp.copy(sign.group.position).setY(3.5), null);
+        this.chaos(sign.kind || 'stopSign', tmp.copy(sign.group.position).setY(sign.kind === 'redLight' ? 6.5 : 3.5), null);
         if (sign.group.userData.parts?.sign) {
           const sg = sign.group;
           this.hood.animate(0.8, (k) => { sg.rotation.z = Math.sin(k * 20) * 0.2 * (1 - k); });
