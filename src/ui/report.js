@@ -21,6 +21,8 @@ const DAMAGE_ROWS = [
   ['carAlarm', 'Car alarms triggered'],
   ['roof', 'Packages on roofs'],
   ['fragile', 'Fragile items destroyed'],
+  ['copDent', 'Police cars dented'],
+  ['copWreck', 'Police cruisers totaled'],
 ];
 
 function managerComment(s, accuracy) {
@@ -42,6 +44,12 @@ function managerComment(s, accuracy) {
   if (s.porch >= 15) push(4, `${s.porch} perfect porch drops. See? You CAN do it.`);
   if (s.maxCombo >= 8) push(8, `Our records indicate a ${s.maxCombo}-event "chaos combo." We don't know what that is and we're afraid to ask.`);
   if (s.damage.stopSign >= 6) push(5, `You ran ${s.damage.stopSign} stop signs. The van is self-driving, but we're blaming you anyway.`);
+  if (s.busted) push(11, `You were pulled over mid-shift with ${s.thrown} packages thrown. The police have your van. We have your badge.`);
+  if (s.copsWrecked >= 3) push(10, `${s.copsWrecked} police cruisers were forced off the road by our merchandise. Legal would like a word. Several words.`);
+  else if (s.copsWrecked >= 1) push(7, `A police cruiser was "delivered" into a ditch. That is not a delivery option we offer.`);
+  if (s.stars >= 5) push(9, `You reached a five-star complaint rating. Unfortunately, that is not the five stars we track.`);
+  else if (s.stars >= 3) push(6, `The city has filed ${s.stars} stars' worth of complaints against one (1) delivery van.`);
+  if (s.roadblocksHit >= 1) push(6, `You drove through a police roadblock. The van is not a battering ram, no matter what the dent says.`);
   if (!lines.length) push(1, `Your performance was unremarkable in every measurable way. We'll circle back.`);
   lines.sort((a, b) => b.prio - a.prio);
   const picked = lines.slice(0, 2).map((l) => l.text);
@@ -115,6 +123,10 @@ export function buildReport(s) {
         ${row('Near-misses', s.damage.nearMiss, 'Still counts as "engagement"')}
         ${row('Stop signs run', s.damage.stopSign)}
         ${row('Honks received', s.honks)}
+        ${row('Complaint rating', s.stars ? '&#9733;'.repeat(s.stars) + '&#9734;'.repeat(5 - s.stars) : 'None filed', s.stars ? `${s.complaints.toLocaleString()} complaints` : '')}
+        ${row('Cruisers run off the road', s.copsWrecked)}
+        ${row('Spike strips / roadblocks hit', `${s.spikesHit} / ${s.roadblocksHit}`)}
+        ${row('Shift ended by', s.busted ? '<b>POLICE (BUSTED)</b>' : 'Running out of boxes')}
       </table>
       <h2>4. Highlights</h2>
       <table>

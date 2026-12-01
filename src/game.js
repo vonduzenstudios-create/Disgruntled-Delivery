@@ -8,14 +8,17 @@ import { Van } from './entities/van.js';
 import { PackageSystem, randomPackageType } from './entities/packages.js';
 import { Pedestrians } from './entities/pedestrians.js';
 import { Traffic } from './entities/traffic.js';
+import { Police } from './entities/police.js';
+import { Complaints } from './systems/complaints.js';
+import { WantedHUD } from './ui/wanted.js';
 import { Particles, Popups } from './fx.js';
+import { pickTarget, AIM } from './aim.js';
 import { HUD } from './ui/hud.js';
 import { newStats, Combo } from './scoring.js';
 import { skyTexture, brokenWindowTexture } from './assets/textures.js';
 import { mat } from './assets/procedural.js';
 import { play, setListener, startEngine, setEngine, stopEngine } from './assets/audio.js';
 
-const L = CONFIG.lot;
 const UP = new THREE.Vector3(0, 1, 0);
 const tmp = new THREE.Vector3();
 const tmp2 = new THREE.Vector3();
@@ -36,6 +39,7 @@ export class Game {
     this.renderer = r;
     this.camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.3, 450);
     this.hud = new HUD();
+    this.wanted = new WantedHUD({ onLane: (d) => this.changeLane(d), onDrop: () => this.dropPackage() });
     this.popups = new Popups(document.getElementById('popups'), this.camera);
     this.state = 'title';
     this.timeScale = 1;
@@ -57,6 +61,7 @@ export class Game {
   buildWorld() {
     if (this.scene) {
       this.traffic?.stopAllAlarms();
+      this.police?.dispose();
       this.scene.traverse((o) => { o.geometry?.dispose?.(); });
       this.popups.clear();
     }
@@ -87,6 +92,8 @@ export class Game {
     this.traffic = new Traffic(scene, this.route, this.hood, events);
     this.packages = new PackageSystem(scene, { hood: this.hood, traffic: this.traffic, peds: this.peds }, events);
     this.particles = new Particles(scene);
+    this.complaints = new Complaints();
+    this.police = new Police(scene, { route: this.route, traffic: this.traffic, packages: this.packages, particles: this.particles }, this.complaints, this.makePoliceEvents());
     for (const p of this.peds.list) p.onAngry = (ped) => this.popups.add(['Hey!!', 'Unbelievable!', 'I\'m calling corporate!', 'My spine!', 'RUDE!'][Math.floor(Math.random() * 5)], tmp.copy(ped.pos).setY(2.4), 'angry');
 
     // trajectory preview dots + landing ring
@@ -118,6 +125,12 @@ export class Game {
     this.hud.setPackages(this.remaining, CONFIG.totalPackages, PACKAGE_TYPES[this.nextType].name);
     this.hud.setScores(0, 0);
     this.hintT = 0;
+    this.dropCd = 0;
+    this.complaints.reset();
+    this.police.reset();
+    this.wanted.setStars(0, 0);
+    this.wanted.setBust(0, false);
+    this.wanted.setDrop(false);
   }
 
   assignOrders(initial) {
@@ -139,11 +152,11 @@ export class Game {
     this.state = 'playing';
     this.stats.startTime = performance.now();
     this.hud.show(true);
-    this.hud.setHint('Flick the mouse to throw. Harder flick = farther throw.');
+    this.hud.setHint('Swipe left or right to throw (or Q / E). A / D or \u2190 / \u2192 change lanes.');
     startEngine();
   }
 
-  // ── input: press, drag/flick, release ──────────────────────────────────────
+  // ── input: swipe left/right to throw; auto-aim picks the target ─────────────
   setupInput() {
     const c = this.canvas;
     this.aim = null;
@@ -163,54 +176,60 @@ export class Game {
       if (!this.aim) return;
       const a = this.aim;
       this.aim = null;
-      this.dots.visible = false; this.ring.visible = false;
+      this.hidePreview();
       const now = performance.now();
       a.samples.push({ t: now, x: e.clientX, y: e.clientY });
-      // flick velocity over the last ~90ms
-      const recent = a.samples.filter((p) => now - p.t < 90);
+      // use the last ~120ms of motion if it was a real flick, else the whole drag
+      const recent = a.samples.filter((p) => now - p.t < 120);
       const first = recent[0] || a.samples[0];
       const last = a.samples[a.samples.length - 1];
-      const dt = Math.max(16, last.t - first.t) / 1000;
-      const flick = { x: (last.x - first.x) / dt, y: (last.y - first.y) / dt };
+      let sw = { x: last.x - first.x, y: last.y - first.y };
       const drag = { x: e.clientX - a.x0, y: e.clientY - a.y0 };
-      if (Math.hypot(drag.x, drag.y) < 10) return; // a click, not a throw
-      this.throwPackage(drag, flick);
+      if (Math.hypot(sw.x, sw.y) < 12) sw = drag;
+      if (Math.hypot(drag.x, drag.y) < 14) return; // a click, not a throw
+      this.throwSwipe(sw);
     };
     c.addEventListener('pointerup', release);
-    c.addEventListener('pointercancel', () => { this.aim = null; this.dots.visible = false; this.ring.visible = false; });
+    c.addEventListener('pointercancel', () => { this.aim = null; this.hidePreview(); });
+    // keyboard: Q / E throw left / right, A / D and the arrows change lanes,
+    // S / down / Space drops a box out the back when the rear doors are open
+    addEventListener('keydown', (e) => {
+      if (this.state !== 'playing') return;
+      const k = e.key.toLowerCase();
+      if (k === 'a' || k === 'arrowleft') { this.changeLane(-1); e.preventDefault(); }
+      else if (k === 'd' || k === 'arrowright') { this.changeLane(1); e.preventDefault(); }
+      else if (e.repeat) return;
+      else if (k === 'q') this.throwAt(-1, 0.15);
+      else if (k === 'e') this.throwAt(1, 0.15);
+      else if (k === 's' || k === 'arrowdown' || k === ' ') { this.dropPackage(); e.preventDefault(); }
+    });
   }
 
-  // Converts a screen-space drag/flick into a launch velocity.
-  throwVelocity(drag, flick, type, out = new THREE.Vector3()) {
-    const T = CONFIG.throw;
-    const dragLen = Math.hypot(drag.x, drag.y);
-    const flickLen = flick ? Math.hypot(flick.x, flick.y) : 0;
-    const power = THREE.MathUtils.clamp(Math.max(dragLen / T.dragForFull, flickLen / T.flickForFull), 0.08, 1);
-    const sx = flickLen > 500 ? flick.x : drag.x;
-    const sy = flickLen > 500 ? flick.y : drag.y;
-    // project the screen direction onto the ground using the camera
-    const camF = tmp.set(0, 0, -1).applyQuaternion(this.camera.quaternion); camF.y = 0; camF.normalize();
-    const camR = tmp2.set(camF.z * -1, 0, camF.x);
-    const gx = camR.x * sx - camF.x * sy, gz = camR.z * sx - camF.z * sy;
-    const v = this.van;
-    let a = Math.atan2(gx * v.fwd.x + gz * v.fwd.z, gx * v.right.x + gz * v.right.z);
-    a = THREE.MathUtils.clamp(a, -1.25, 1.25);
-    const dirX = v.right.x * Math.cos(a) + v.fwd.x * Math.sin(a);
-    const dirZ = v.right.z * Math.cos(a) + v.fwd.z * Math.sin(a);
-    const vert = Math.abs(sy) / (Math.abs(sx) + Math.abs(sy) + 1e-6);
-    const elev = T.minElev + (T.maxElev - T.minElev) * Math.pow(vert, 1.3);
-    const speed = (T.minSpeed + (T.maxSpeed - T.minSpeed) * power) * PACKAGE_TYPES[type].speedMult;
-    out.set(dirX * Math.cos(elev) * speed, Math.sin(elev) * speed, dirZ * Math.cos(elev) * speed);
-    out.add(v.vel);
-    return { vel: out, power };
+  // Turns a screen swipe into a side (+1 right, -1 left, 0 either) and a
+  // forward/back tilt in -1..1 (swipe up = further ahead).
+  swipeIntent(sw) {
+    const len = Math.hypot(sw.x, sw.y) || 1;
+    const side = Math.abs(sw.x) < len * 0.26 ? 0 : Math.sign(sw.x);
+    const bias = THREE.MathUtils.clamp(-sw.y / len, -1, 1);
+    return { side, bias };
   }
 
-  throwPackage(drag, flick) {
+  solveAim(side, bias) {
+    return pickTarget({ van: this.van, world: { hood: this.hood, traffic: this.traffic, peds: this.peds }, type: this.nextType, side, bias });
+  }
+
+  throwSwipe(sw) {
+    const { side, bias } = this.swipeIntent(sw);
+    this.throwAt(side, bias);
+  }
+
+  throwAt(side, bias) {
     if (this.remaining <= 0 || this.throwCd > 0) return;
     const type = this.nextType;
-    const { vel, power } = this.throwVelocity(drag, flick, type, new THREE.Vector3());
-    const origin = this.van.doorPoint(new THREE.Vector3());
-    const p = this.packages.spawn(type, origin, vel);
+    const shot = this.solveAim(side, bias);
+    const p = this.packages.spawn(type, shot.origin, shot.vel);
+    p.aimTarget = shot.target.kind;
+    const power = THREE.MathUtils.clamp(shot.relSpeed / AIM.maxThrowSpeed, 0.2, 1);
     p.power = power;
     this.remaining--;
     this.stats.thrown++;
@@ -219,32 +238,149 @@ export class Game {
     this.nextType = randomPackageType();
     this.hud.setPackages(this.remaining, CONFIG.totalPackages, PACKAGE_TYPES[this.nextType].name);
     play('whoosh', { vol: 0.5 + power * 0.5, arg: power });
-    if (this.stats.thrown === 1) { this.hud.setHint('Lead your throws: packages keep the van\'s speed.'); this.hintT = 5; }
+    if (this.stats.thrown === 1) { this.hud.setHint('Swipe up-right to hit things ahead, down-right for things behind.'); this.hintT = 5; }
+    if (this.remaining === 0) { this.endT = 0; this.hud.setHint('That\'s the last one.'); this.hintT = 4; }
+    return shot;
+  }
+
+  // ── lanes and the rear doors ──────────────────────────────────────────────
+  changeLane(dir) {
+    if (this.state !== 'playing') return;
+    if (!this.van.shiftLane(dir)) return;
+    this.lanesUsed = true;
+    // cutting somebody off right in front of them
+    const lane = this.van.laneTarget;
+    for (const c of this.traffic.cars) {
+      if (c.kind === 'parked' || c.kind === 'cross' || c.wrecked || c.stationary || c.s === undefined) continue;
+      const d = this.route.delta(this.van.s, c.s);
+      if (d < -1 && d > -9 && Math.abs((c.lane ?? 0) - lane) < 1.6) {
+        c.speed *= 0.5;
+        if (c.honk(2)) { this.stats.honks++; this.popups.add('HONK!', tmp.copy(c.pos).setY(2.6), 'honk', { life: 1 }); }
+        if (c.kind === 'cop') { c.mode = 'tail'; c.ramCd = Math.max(c.ramCd, 2); }
+        this.chaos('cutOff', tmp.copy(c.pos).setY(3), null);
+        break;
+      }
+    }
+  }
+
+  dropPackage() {
+    if (this.state !== 'playing' || this.remaining <= 0 || this.dropCd > 0 || this.van.rearOpen < 0.6) return;
+    const v = this.van;
+    const pos = v.rearPoint(new THREE.Vector3());
+    const vel = v.vel.clone().multiplyScalar(0.85).addScaledVector(v.fwd, -3).add(new THREE.Vector3((Math.random() - 0.5) * 1.5, 1.2, (Math.random() - 0.5) * 1.5));
+    const p = this.packages.spawn('large', pos, vel, { stray: true });
+    p.dropped = true;
+    p.ang.set(-3 - Math.random() * 3, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 2);
+    this.dropCd = CONFIG.police.dropCooldown;
+    this.remaining--;
+    this.stats.boxesDropped++;
+    v.setRemaining(this.remaining, CONFIG.totalPackages);
+    this.hud.setPackages(this.remaining, CONFIG.totalPackages, PACKAGE_TYPES[this.nextType].name);
+    play('whoosh', { vol: 0.6, arg: 0.3 });
+    play('thudHeavy', { pos, vol: 0.5 });
     if (this.remaining === 0) { this.endT = 0; this.hud.setHint('That\'s the last one.'); this.hintT = 4; }
   }
 
+  makePoliceEvents() {
+    const say = (text, pos, cls = 'bad', life = 1.6) => this.popups.add(text, pos, cls, { life });
+    return {
+      onCopSpawn: (c, first) => {
+        if (first && !this.copHintShown) {
+          this.copHintShown = true;
+          this.hud.setHint('Cops on your tail! Rear doors are open: S / \u2193 / Space drops a box on them.');
+          this.hintT = 6;
+        }
+      },
+      onCopHit: (c) => { this.chaos('copDent', tmp.copy(c.pos).setY(3), null); },
+      onCopWreck: (c, cause) => {
+        this.stats.copsWrecked++;
+        this.addShake(0.25);
+        const label = { box: 'Cruiser: boxed out!', spikes: 'Own spike strip!', roadblock: 'Cruiser: pancaked', throw: 'Cruiser: off the road' }[cause];
+        this.chaos('copWreck', tmp.copy(c.pos).setY(3.5), null, label);
+      },
+      onRam: () => {
+        this.stats.rams++;
+        this.addShake(0.7);
+        this.hud.flashScreen('rgba(255,42,42,0.25)');
+        say('RAMMED!', tmp.copy(this.van.pos).setY(4.5));
+      },
+      onSpikes: () => {
+        this.stats.spikesHit++;
+        this.addShake(0.8);
+        this.hud.flashScreen('rgba(255,42,42,0.25)');
+        say('Tires: shredded', tmp.copy(this.van.pos).setY(4.5));
+      },
+      onRoadblock: () => {
+        this.stats.roadblocksHit++;
+        this.addShake(1.2);
+        this.slowmo = 0.7;
+        this.hud.flashScreen('rgba(255,255,255,0.45)');
+        say('THROUGH THE ROADBLOCK', tmp.copy(this.van.pos).setY(5), 'chaos', 2);
+      },
+      onWarn: (text, pos) => {
+        say(text, pos, 'honk', 2.2);
+        if (!this.lanesUsed || Math.random() < 0.4) { this.hud.setHint(`${text} Switch lanes with A / D or \u2190 / \u2192.`); this.hintT = 3.5; }
+        play('buzzer', { vol: 0.4 });
+      },
+      onDoors: (open) => { this.wanted.setDrop(open); if (open) play('thud', { pos: this.van.pos, vol: 0.4 }); },
+      onBusted: () => this.bust(),
+    };
+  }
+
+  onStarUp(n) {
+    const lines = ['', 'A complaint has been filed.', 'The neighbors called the cops.', 'Spike strips authorized.', 'SWAT is en route.', 'EVERYONE wants a word with you.'];
+    this.hud.showBanner('\u2605'.repeat(n), Math.min(3, n - 1));
+    this.hud.setHint(lines[n] || ''); this.hintT = 3.5;
+    this.hud.flashScreen('rgba(42,107,255,0.22)');
+    play('buzzer', { vol: 0.5 });
+  }
+
+  bust() {
+    if (this.state !== 'playing') return;
+    this.stats.busted = true;
+    this.state = 'ending';
+    this.endT = 0;
+    this.van.stopping = true;
+    this.slowmo = 1.2;
+    this.hud.showBanner('BUSTED!', 3);
+    this.hud.flashScreen('rgba(255,42,42,0.4)');
+    this.hud.setHint('Pulled over. Corporate has been notified.'); this.hintT = 5;
+    play('screech', { vol: 1, arg: 1.4 });
+    this.addShake(0.6);
+  }
+
+  hidePreview() { this.dots.visible = false; this.ring.visible = false; }
+
+  // While swiping: show which target auto-aim has locked onto and the arc.
   updatePreview() {
-    if (!this.aim) { this.dots.visible = false; this.ring.visible = false; return; }
-    const drag = { x: this.aim.x - this.aim.x0, y: this.aim.y - this.aim.y0 };
-    if (Math.hypot(drag.x, drag.y) < 10) { this.dots.visible = false; this.ring.visible = false; return; }
+    if (!this.aim || this.state !== 'playing') { this.hidePreview(); return; }
+    const sw = { x: this.aim.x - this.aim.x0, y: this.aim.y - this.aim.y0 };
+    if (Math.hypot(sw.x, sw.y) < 14) { this.hidePreview(); return; }
+    const { side, bias } = this.swipeIntent(sw);
+    const shot = this.solveAim(side, bias);
     const def = PACKAGE_TYPES[this.nextType];
-    const { vel } = this.throwVelocity(drag, null, this.nextType, new THREE.Vector3());
-    const pos = this.van.doorPoint(new THREE.Vector3());
+    const pos = shot.origin.clone();
+    const vel = shot.vel.clone();
     const m = new THREE.Matrix4();
     const g = CONFIG.physics.gravity * def.gravityScale;
-    let n = 0;
     const h = 1 / 60;
-    for (let i = 0; i < 300 && n < 48; i++) {
+    const steps = Math.ceil(shot.T / h);
+    let n = 0;
+    for (let i = 0; i < steps && n < 48; i++) {
       vel.y -= g * h;
       if (def.drag) vel.multiplyScalar(Math.exp(-def.drag * h));
       pos.addScaledVector(vel, h);
-      if (pos.y <= 0.05) break;
-      if (i % 4 === 0) { m.makeTranslation(pos.x, pos.y, pos.z); this.dots.setMatrixAt(n++, m); }
+      if (i % 3 === 0) { m.makeTranslation(pos.x, pos.y, pos.z); this.dots.setMatrixAt(n++, m); }
     }
     for (let i = n; i < 48; i++) { m.makeScale(0, 0, 0); this.dots.setMatrixAt(i, m); }
     this.dots.instanceMatrix.needsUpdate = true;
     this.dots.visible = true;
-    this.ring.position.set(pos.x, 0.06, pos.z);
+    const k = shot.target.kind;
+    this.ring.material.color.set(k === 'orderPorch' ? '#2ee86b' : k === 'ground' || k === 'otherPorch' ? '#fff6c8' : '#ff5a3b');
+    // ring sits under the target (flat on the ground/porch), pulsing a little
+    this.ring.position.set(shot.goal.x, (shot.target.ground ? shot.goal.y : 0) + 0.06, shot.goal.z);
+    const s = 1 + Math.sin(this.time * 12) * 0.12 + (shot.target.ground ? 0 : 0.6);
+    this.ring.scale.set(s, s, s);
     this.ring.visible = true;
   }
 
@@ -274,6 +410,7 @@ export class Game {
     const mult = this.combo.multiplier;
     const pts = Math.round(def.pts * mult);
     this.stats.chaosScore += pts;
+    if (this.complaints?.add(pts) && this.state === 'playing') this.onStarUp(this.complaints.stars);
     this.stats.maxCombo = Math.max(this.stats.maxCombo, this.combo.count);
     if (house) {
       const m = this.stats.houseChaos;
@@ -521,6 +658,15 @@ export class Game {
 
   onCar(p, car, info) {
     if (p.def.fragile && !p.shattered) this.shatterFragile(p, 'elsewhere', null);
+    if (car.kind === 'cop') {
+      if (info.speed < 3 || p.dropped) return;
+      play('crunch', { pos: car.pos, vol: 1 });
+      this.particles.burst('paint', tmp2.copy(p.pos), 6, { speed: 2.5, up: 2.5 });
+      if (car.dents < 5 && !car.wrecked) car.dent(info.lx, info.lz, info.y, info.zone !== 'side');
+      if (info.zone === 'windshield' && car.crack()) play('glass', { pos: car.pos, vol: 0.6 });
+      this.police.hitByPackage(car, p, info);
+      return;
+    }
     if (info.speed < 3) { play('thud', { pos: p.pos, vol: 0.4 }); return; }
     const pos = tmp.copy(car.pos).setY(3);
     const house = this.classify(car.pos).house || this.nearestHouse(car.pos);
@@ -595,12 +741,16 @@ export class Game {
     this.traffic.update(dt, this.time, this.van, this.state === 'playing');
     this.peds.update(dt, this.time, this.van);
     this.packages.update(dt);
+    this.police.update(dt, this.time, this.van, this.state === 'playing');
+    this.dropCd = Math.max(0, this.dropCd - dt);
     this.particles.update(dt);
     this.hood.update(dt, this.time);
     this.combo.update(dt);
     this.popups.update(realDt);
     this.hud.setScores(this.stats.deliveryScore, this.stats.chaosScore);
     this.hud.setCombo(this.combo.count, this.combo.timer / CONFIG.combo.window, this.combo.multiplier);
+    this.wanted.setStars(this.complaints.stars, this.complaints.progress);
+    this.wanted.setBust(this.police.bust, this.police.chasers.length > 0);
 
     if (this.state === 'playing' && this.endT >= 0) {
       this.endT += dt;
@@ -677,6 +827,10 @@ export class Game {
     for (const p of this.packages.list) if (!p.evaluated && p.state !== 'gone') this.evaluate(p);
     this.state = 'report';
     this.stats.endTime = performance.now();
+    this.stats.stars = this.complaints.stars;
+    this.stats.complaints = Math.round(this.complaints.points);
+    this.police.dispose();
+    this.wanted.setDrop(false);
     stopEngine();
     this.traffic.stopAllAlarms();
     this.hud.setHint('');
@@ -689,7 +843,10 @@ export class Game {
     const yawOff = 0.7; // ~40° to the right of the van's heading
     const dir = tmp.copy(v.fwd).multiplyScalar(Math.cos(yawOff)).addScaledVector(v.right, Math.sin(yawOff));
     const reportView = this.state === 'report';
-    const back = reportView ? 16 : 11, up = reportView ? 12 : 8.5, side = reportView ? 4 : 3.2;
+    // pull back a little while cops are chasing so the pursuers stay in view
+    const chasing = !reportView && this.police?.chasers.some((c) => this.route.delta(v.s, c.s) > -40) ? 1 : 0;
+    this.camChase = (this.camChase || 0) + (chasing - (this.camChase || 0)) * Math.min(1, dt * 1.5);
+    const back = reportView ? 16 : 11 + this.camChase * 5, up = reportView ? 12 : 8.5 + this.camChase * 2.5, side = reportView ? 4 : 3.2;
     // sit behind the van, a little to the passenger side, so the open door and the houses are both in view
     const desired = tmp2.copy(v.pos).addScaledVector(v.fwd, -back).addScaledVector(v.right, side).add(new THREE.Vector3(0, up, 0));
     if (!this.camPos) { this.camPos = desired.clone(); this.camLook = v.pos.clone(); }
