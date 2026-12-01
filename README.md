@@ -1,0 +1,68 @@
+# Disgruntled Delivery
+
+*Welcome to the Zone.*
+
+A 3D browser game built with Three.js. You're an overworked driver for **Amazone**. It's the end of a brutal shift, the van drives itself, and you yeet packages out the open side door. Landing one on the porch is the job. The chaos is the fun.
+
+## Play
+
+There's no build step, but browsers won't load ES modules from `file://`, so serve the folder with any static server:
+
+```bash
+# pick one
+python3 -m http.server 8000
+npx serve .
+```
+
+Then open http://localhost:8000. Three.js loads from the jsDelivr CDN through the import map in `index.html`. It also works on GitHub Pages as-is.
+
+**Controls:** press, drag and release (a flick). Flick speed sets power. Flick up the screen for a high lob, sideways for a flatter line drive. Packages keep the van's forward speed, so lead your throws. A dotted line previews the arc while you drag.
+
+## What's in it
+
+- **Throwing:** four package types drawn at random (padded envelope that flutters, medium box, heavy large box, rare FRAGILE box), with hand-rolled physics: gravity, tumbling spin, bounce, roll, settling flat, squash and stretch.
+- **The van:** teal Amazone van on an invisible looping route around four streets (Maple, Oak, Elm, Birch). It speeds up on straights, overtakes slow cars and cuts back in, runs every stop sign, and bounces over speed bumps (sometimes losing a box off the roof). The visible package pile shrinks as your ammo runs out.
+- **The neighborhood:** order houses glow green with a floating package icon, turn gold when delivered and red when missed. Windows shatter, flowerpots tip and spill, gnomes topple, mailboxes go crooked, trash cans spill, flower beds get flattened, fences fall. Packages on roofs stay there. Parked cars dent, crack windshields and set off looping alarms. Pedestrians (joggers, dog walkers, mail checkers) tumble, sit up dazed with circling stars, then shake a fist at the van.
+- **Scoring:** Delivery Score (porch +100, yard +40, through the window +25, wrong house −50, missed order −75; FRAGILE doubles porch points and doubles the penalty anywhere else) and Chaos Score, with a Chaos Combo multiplier ("Oops." → "Yikes!" → "MENACE!" → "UNHINGED!!", with slow-mo on the big ones).
+- **HUD:** delivery-scanner styling in Amazone teal and yellow, packages left, next package, both scores, combo meter and a Driver Morale face that gets more unhinged.
+- **Amazone Shift Report:** an official performance review with deliveries, itemized property damage (to be deducted from your paycheck), public relations, highlights, letter grades, a Driver Title and a passive-aggressive Manager's Comment that reacts to your stats.
+- **Audio:** all sound effects are synthesized with Web Audio (whoosh, cardboard thud, glass shatter, car alarm, honk, "oof", scanner beep, screech, engine).
+
+## Swapping in real assets (CC0 packs)
+
+Everything is built in code so the prototype runs with zero downloads, but it's structured so placeholders can be replaced one at a time.
+
+- **`src/assets/manifest.js`** is the only file you need to edit. Every model and sound key defaults to `null` (use the placeholder). Point a key at a file and that's used instead:
+  ```js
+  van: { url: 'assets/models/van.glb', scale: 1, rotationY: 0, offset: [0, 0, 0] },
+  // ...
+  glass: ['assets/audio/glass1.ogg', 'assets/audio/glass2.ogg'], // random variant each time
+  ```
+- **`src/assets/assets.js`** resolves overrides: gameplay calls `makeModel('house', …)` and never builds geometry itself.
+- **`src/assets/procedural.js`** holds the placeholder builders, one function per object type.
+- **`src/assets/audio.js`** holds the synth recipes. A sound override replaces the recipe for that key.
+- **`src/assets/textures.js`** draws the Amazone logo, package tape, cracked glass and so on with canvas. Swap any function body for a `TextureLoader` call.
+
+Collision and gameplay never read meshes. They use the layout numbers in `src/config.js` (lot, porch, windows, door, roof), so a swapped model only needs to look right. Models should face +Z with Y up and the origin at ground level. Optional named nodes keep reactions working on swapped models (for example `window_0` and `window_1` on a house, `windshield` on a car, `pivot` on a prop that topples). Any that are missing just skip that one visual.
+
+Good CC0 sources: Kenney (Car Kit, City Kit Suburban, Survival/Mini packs), Quaternius (Ultimate Modular / Cars / People), Poly Pizza, and Kenney / Freesound CC0 audio.
+
+## Code map
+
+| Path | What it does |
+| --- | --- |
+| `index.html`, `style.css` | Screens, HUD and Shift Report markup and styling |
+| `src/main.js` | Boot, screen flow (Title → play → Report), frame loop |
+| `src/game.js` | Scene, camera, throwing, scoring rules, event handling |
+| `src/config.js` | All tuning numbers: speeds, throw feel, points, damage costs, package types |
+| `src/world/route.js` | The van's looping spline route and intersections |
+| `src/world/neighborhood.js` | Roads, houses, yard props, decor, stop signs, speed bumps |
+| `src/entities/van.js` | Van driving, suspension, visible package pile |
+| `src/entities/packages.js` | Package physics and collisions |
+| `src/entities/pedestrians.js` | Pedestrian walking, tumbling, dazed and angry states |
+| `src/entities/traffic.js` | Parked cars, route traffic, cross traffic, alarms |
+| `src/scoring.js`, `src/ui/report.js` | Stats, combo, grades, titles, Shift Report |
+| `src/ui/hud.js` | Scanner HUD and the Driver Morale face |
+| `src/fx.js` | Particles and floating popups |
+
+A note on the name: "Amazone" is a parody brand. It deliberately uses its own teal and yellow colors and a lightning-bolt "z", not Amazon's orange/black or smile arrow. It's still close to a real trademark, so it's worth a trademark check before any commercial release.

@@ -1,0 +1,702 @@
+// The game: owns the scene, ties systems together, applies scoring rules and
+// runs the shift from "Clock In" to the Shift Report.
+import * as THREE from 'three';
+import { CONFIG, PACKAGE_TYPES } from './config.js';
+import { Route } from './world/route.js';
+import { Neighborhood } from './world/neighborhood.js';
+import { Van } from './entities/van.js';
+import { PackageSystem, randomPackageType } from './entities/packages.js';
+import { Pedestrians } from './entities/pedestrians.js';
+import { Traffic } from './entities/traffic.js';
+import { Particles, Popups } from './fx.js';
+import { HUD } from './ui/hud.js';
+import { newStats, Combo } from './scoring.js';
+import { skyTexture, brokenWindowTexture } from './assets/textures.js';
+import { mat } from './assets/procedural.js';
+import { play, setListener, startEngine, setEngine, stopEngine } from './assets/audio.js';
+
+const L = CONFIG.lot;
+const UP = new THREE.Vector3(0, 1, 0);
+const tmp = new THREE.Vector3();
+const tmp2 = new THREE.Vector3();
+const loc = {};
+
+export class Game {
+  constructor(canvas, { onShiftOver } = {}) {
+    this.canvas = canvas;
+    this.onShiftOver = onShiftOver;
+    const r = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    r.setPixelRatio(Math.min(devicePixelRatio, 2));
+    r.setSize(innerWidth, innerHeight);
+    r.shadowMap.enabled = true;
+    r.shadowMap.type = THREE.PCFSoftShadowMap;
+    r.toneMapping = THREE.ACESFilmicToneMapping;
+    r.toneMappingExposure = 1.05;
+    r.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer = r;
+    this.camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.3, 380);
+    this.hud = new HUD();
+    this.popups = new Popups(document.getElementById('popups'), this.camera);
+    this.state = 'title';
+    this.timeScale = 1;
+    this.slowmo = 0;
+    this.shake = 0;
+    this.time = 0;
+    addEventListener('resize', () => this.resize());
+    this.setupInput();
+    this.buildWorld();
+  }
+
+  resize() {
+    this.renderer.setSize(innerWidth, innerHeight);
+    this.camera.aspect = innerWidth / innerHeight;
+    this.camera.updateProjectionMatrix();
+  }
+
+  // ── world construction ────────────────────────────────────────────────────
+  buildWorld() {
+    if (this.scene) {
+      this.traffic?.stopAllAlarms();
+      this.scene.traverse((o) => { o.geometry?.dispose?.(); });
+      this.popups.clear();
+    }
+    const scene = new THREE.Scene();
+    this.scene = scene;
+    scene.background = skyTexture();
+    scene.fog = new THREE.Fog('#f6c99a', 110, 330);
+
+    const hemi = new THREE.HemisphereLight('#bfe3ff', '#6b8f3a', 0.85);
+    scene.add(hemi);
+    const sun = new THREE.DirectionalLight('#ffd29a', 2.6);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    const sc = sun.shadow.camera;
+    sc.left = -70; sc.right = 70; sc.top = 70; sc.bottom = -70; sc.near = 1; sc.far = 260;
+    sun.shadow.bias = -0.0006;
+    sun.shadow.normalBias = 0.03;
+    scene.add(sun); scene.add(sun.target);
+    this.sun = sun;
+    this.sunOffset = new THREE.Vector3(-70, 55, -40);
+
+    this.route = new Route();
+    this.hood = new Neighborhood(scene, this.route);
+    this.van = new Van(scene, this.route);
+    this.peds = new Pedestrians(scene, this.hood);
+    const events = this.makeEvents();
+    this.traffic = new Traffic(scene, this.route, this.hood, events);
+    this.packages = new PackageSystem(scene, { hood: this.hood, traffic: this.traffic, peds: this.peds }, events);
+    this.particles = new Particles(scene);
+    for (const p of this.peds.list) p.onAngry = (ped) => this.popups.add(['Hey!!', 'Unbelievable!', 'I\'m calling corporate!', 'My spine!', 'RUDE!'][Math.floor(Math.random() * 5)], tmp.copy(ped.pos).setY(2.4), 'angry');
+
+    // trajectory preview dots + landing ring
+    const dotGeo = new THREE.SphereGeometry(0.13, 6, 4);
+    const dotMat = new THREE.MeshBasicMaterial({ color: '#fff6c8', transparent: true, opacity: 0.75, depthWrite: false });
+    this.dots = new THREE.InstancedMesh(dotGeo, dotMat, 48);
+    this.dots.frustumCulled = false;
+    this.dots.visible = false;
+    scene.add(this.dots);
+    this.ring = new THREE.Mesh(new THREE.RingGeometry(0.5, 0.75, 24), new THREE.MeshBasicMaterial({ color: '#ffd21f', transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false }));
+    this.ring.rotation.x = -Math.PI / 2;
+    this.ring.visible = false;
+    scene.add(this.ring);
+
+    this.resetShift();
+    this.placeCamera(true);
+  }
+
+  resetShift() {
+    this.stats = newStats();
+    this.combo = new Combo();
+    this.remaining = CONFIG.totalPackages;
+    this.nextType = randomPackageType();
+    this.throwCd = 0;
+    this.endT = -1;
+    this.van.reset();
+    this.van.setRemaining(this.remaining, CONFIG.totalPackages);
+    this.assignOrders(true);
+    this.hud.setPackages(this.remaining, CONFIG.totalPackages, PACKAGE_TYPES[this.nextType].name);
+    this.hud.setScores(0, 0);
+    this.hintT = 0;
+  }
+
+  assignOrders(initial) {
+    for (const h of this.hood.houses) {
+      const ahead = this.route.delta(this.van.s, h.s);
+      if (initial) {
+        // nothing behind the van at the start, so nobody is "missed" instantly
+        h.setStatus(Math.random() < 0.55 && (ahead > 25 || ahead < -150) ? 'order' : 'none');
+      } else if (h.status !== 'order' && (ahead > 40 || ahead < -120)) {
+        const chance = h.status === 'none' ? 0.4 : h.status === 'missed' ? 0.5 : 0.3;
+        if (Math.random() < chance) h.setStatus('order');
+        else if (h.status !== 'none') h.setStatus('none');
+      }
+    }
+  }
+
+  start() {
+    if (this.state === 'report' || this.state === 'ending') this.buildWorld();
+    this.state = 'playing';
+    this.stats.startTime = performance.now();
+    this.hud.show(true);
+    this.hud.setHint('Flick the mouse to throw. Harder flick = farther throw.');
+    startEngine();
+  }
+
+  // ── input: press, drag/flick, release ──────────────────────────────────────
+  setupInput() {
+    const c = this.canvas;
+    this.aim = null;
+    c.addEventListener('pointerdown', (e) => {
+      if (this.state !== 'playing' || this.remaining <= 0) return;
+      c.setPointerCapture(e.pointerId);
+      this.aim = { x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, samples: [{ t: performance.now(), x: e.clientX, y: e.clientY }] };
+    });
+    c.addEventListener('pointermove', (e) => {
+      if (!this.aim) return;
+      this.aim.x = e.clientX; this.aim.y = e.clientY;
+      const s = this.aim.samples;
+      s.push({ t: performance.now(), x: e.clientX, y: e.clientY });
+      if (s.length > 30) s.shift();
+    });
+    const release = (e) => {
+      if (!this.aim) return;
+      const a = this.aim;
+      this.aim = null;
+      this.dots.visible = false; this.ring.visible = false;
+      const now = performance.now();
+      a.samples.push({ t: now, x: e.clientX, y: e.clientY });
+      // flick velocity over the last ~90ms
+      const recent = a.samples.filter((p) => now - p.t < 90);
+      const first = recent[0] || a.samples[0];
+      const last = a.samples[a.samples.length - 1];
+      const dt = Math.max(16, last.t - first.t) / 1000;
+      const flick = { x: (last.x - first.x) / dt, y: (last.y - first.y) / dt };
+      const drag = { x: e.clientX - a.x0, y: e.clientY - a.y0 };
+      if (Math.hypot(drag.x, drag.y) < 10) return; // a click, not a throw
+      this.throwPackage(drag, flick);
+    };
+    c.addEventListener('pointerup', release);
+    c.addEventListener('pointercancel', () => { this.aim = null; this.dots.visible = false; this.ring.visible = false; });
+  }
+
+  // Converts a screen-space drag/flick into a launch velocity.
+  throwVelocity(drag, flick, type, out = new THREE.Vector3()) {
+    const T = CONFIG.throw;
+    const dragLen = Math.hypot(drag.x, drag.y);
+    const flickLen = flick ? Math.hypot(flick.x, flick.y) : 0;
+    const power = THREE.MathUtils.clamp(Math.max(dragLen / T.dragForFull, flickLen / T.flickForFull), 0.08, 1);
+    const sx = flickLen > 500 ? flick.x : drag.x;
+    const sy = flickLen > 500 ? flick.y : drag.y;
+    // project the screen direction onto the ground using the camera
+    const camF = tmp.set(0, 0, -1).applyQuaternion(this.camera.quaternion); camF.y = 0; camF.normalize();
+    const camR = tmp2.set(camF.z * -1, 0, camF.x);
+    const gx = camR.x * sx - camF.x * sy, gz = camR.z * sx - camF.z * sy;
+    const v = this.van;
+    let a = Math.atan2(gx * v.fwd.x + gz * v.fwd.z, gx * v.right.x + gz * v.right.z);
+    a = THREE.MathUtils.clamp(a, -1.25, 1.25);
+    const dirX = v.right.x * Math.cos(a) + v.fwd.x * Math.sin(a);
+    const dirZ = v.right.z * Math.cos(a) + v.fwd.z * Math.sin(a);
+    const vert = Math.abs(sy) / (Math.abs(sx) + Math.abs(sy) + 1e-6);
+    const elev = T.minElev + (T.maxElev - T.minElev) * Math.pow(vert, 1.3);
+    const speed = (T.minSpeed + (T.maxSpeed - T.minSpeed) * power) * PACKAGE_TYPES[type].speedMult;
+    out.set(dirX * Math.cos(elev) * speed, Math.sin(elev) * speed, dirZ * Math.cos(elev) * speed);
+    out.add(v.vel);
+    return { vel: out, power };
+  }
+
+  throwPackage(drag, flick) {
+    if (this.remaining <= 0 || this.throwCd > 0) return;
+    const type = this.nextType;
+    const { vel, power } = this.throwVelocity(drag, flick, type, new THREE.Vector3());
+    const origin = this.van.doorPoint(new THREE.Vector3());
+    const p = this.packages.spawn(type, origin, vel);
+    p.power = power;
+    this.remaining--;
+    this.stats.thrown++;
+    this.throwCd = CONFIG.throw.cooldown;
+    this.van.setRemaining(this.remaining, CONFIG.totalPackages);
+    this.nextType = randomPackageType();
+    this.hud.setPackages(this.remaining, CONFIG.totalPackages, PACKAGE_TYPES[this.nextType].name);
+    play('whoosh', { vol: 0.5 + power * 0.5, arg: power });
+    if (this.stats.thrown === 1) { this.hud.setHint('Lead your throws: packages keep the van\'s speed.'); this.hintT = 5; }
+    if (this.remaining === 0) { this.endT = 0; this.hud.setHint('That\'s the last one.'); this.hintT = 4; }
+  }
+
+  updatePreview() {
+    if (!this.aim) { this.dots.visible = false; this.ring.visible = false; return; }
+    const drag = { x: this.aim.x - this.aim.x0, y: this.aim.y - this.aim.y0 };
+    if (Math.hypot(drag.x, drag.y) < 10) { this.dots.visible = false; this.ring.visible = false; return; }
+    const def = PACKAGE_TYPES[this.nextType];
+    const { vel } = this.throwVelocity(drag, null, this.nextType, new THREE.Vector3());
+    const pos = this.van.doorPoint(new THREE.Vector3());
+    const m = new THREE.Matrix4();
+    const g = CONFIG.physics.gravity * def.gravityScale;
+    let n = 0;
+    const h = 1 / 60;
+    for (let i = 0; i < 300 && n < 48; i++) {
+      vel.y -= g * h;
+      if (def.drag) vel.multiplyScalar(Math.exp(-def.drag * h));
+      pos.addScaledVector(vel, h);
+      if (pos.y <= 0.05) break;
+      if (i % 4 === 0) { m.makeTranslation(pos.x, pos.y, pos.z); this.dots.setMatrixAt(n++, m); }
+    }
+    for (let i = n; i < 48; i++) { m.makeScale(0, 0, 0); this.dots.setMatrixAt(i, m); }
+    this.dots.instanceMatrix.needsUpdate = true;
+    this.dots.visible = true;
+    this.ring.position.set(pos.x, 0.06, pos.z);
+    this.ring.visible = true;
+  }
+
+  // ── gameplay event handlers (called by the physics/traffic systems) ───────
+  makeEvents() {
+    return {
+      onImpact: (p, kind, impact, info) => this.onImpact(p, kind, impact, info),
+      onSettle: (p) => this.evaluate(p),
+      onWindow: (p, house, i) => this.onWindow(p, house, i),
+      onRoof: (p, house) => this.onRoof(p, house),
+      onProp: (p, b) => this.onProp(p, b),
+      onCar: (p, car, info) => this.onCar(p, car, info),
+      onPed: (p, ped) => this.onPed(p, ped),
+      onNearMiss: (p, ped) => this.onNearMiss(p, ped),
+      onHonk: (car) => { this.stats.honks++; this.popups.add('HONK!', tmp.copy(car.pos).setY(2.6), 'honk', { life: 1 }); },
+      onCrossBrake: (car) => { this.addShake(0.15); this.popups.add('SCREEEECH', tmp.copy(car.pos).setY(2), 'honk', { life: 1 }); },
+      onVanHardBrake: () => { this.addShake(0.35); play('screech', { vol: 0.6, arg: 0.6 }); this.stats.hardBrakes++; },
+    };
+  }
+
+  addShake(v) { this.shake = Math.min(1.2, this.shake + v); }
+
+  chaos(type, pos, house, labelOverride) {
+    const def = CONFIG.chaos[type];
+    this.stats.damage[type]++;
+    const tier = this.combo.hit();
+    const mult = this.combo.multiplier;
+    const pts = Math.round(def.pts * mult);
+    this.stats.chaosScore += pts;
+    this.stats.maxCombo = Math.max(this.stats.maxCombo, this.combo.count);
+    if (house) {
+      const m = this.stats.houseChaos;
+      m.set(house.address, (m.get(house.address) || 0) + def.cost + (type === 'pedestrian' ? 250 : 0));
+    }
+    this.popups.add(`${labelOverride || def.label} +${pts}`, pos, 'chaos');
+    if (tier) {
+      const level = CONFIG.combo.tiers.indexOf(tier);
+      this.hud.showBanner(tier.text, level);
+      play('combo', { arg: level + 1 });
+      if (tier.slowmo) { this.slowmo = 0.9; this.hud.flashScreen('rgba(255,210,31,0.25)'); }
+    }
+  }
+
+  // Which lot (and which part of it) is this point in?
+  classify(pos) {
+    for (const h of this.hood.housesNear(pos.x, pos.z, 5)) {
+      h.toLocal(pos, loc);
+      if (Math.abs(loc.x) > L.width / 2 || loc.z < L.yardZ0 - 0.5 || loc.z > L.backZ + 4) continue;
+      const pr = L.porch;
+      if (loc.x > pr.x0 - 0.2 && loc.x < pr.x1 + 0.2 && loc.z > pr.z0 - 0.25 && loc.z < pr.z1 + 0.5) return { house: h, zone: 'porch' };
+      return { house: h, zone: 'yard' };
+    }
+    return { house: null, zone: null };
+  }
+
+  recordThrow(p) {
+    const d = Math.hypot(p.pos.x - p.startPos.x, p.pos.z - p.startPos.z);
+    if (!p.stray && d > this.stats.longestThrow) {
+      this.stats.longestThrow = d;
+      this.stats.longestThrowType = PACKAGE_TYPES[p.type].name;
+    }
+  }
+
+  deliveryPoints(pts, pos, label, cls) {
+    this.stats.deliveryScore += pts;
+    this.popups.add(`${label} ${pts >= 0 ? '+' : ''}${pts}`, pos, cls, { life: 1.6 });
+  }
+
+  // final verdict for a package that has come to rest
+  evaluate(p) {
+    if (p.evaluated || p.stray) { p.evaluated = true; return; }
+    p.evaluated = true;
+    this.recordThrow(p);
+    const { house, zone } = this.classify(p.pos);
+    const at = tmp.copy(p.pos).setY(p.pos.y + 1.2);
+    if (!house) { this.stats.lost++; this.popups.add('Lost in transit', at, 'meh'); return; }
+    if (house.status === 'order' || house.status === 'missed') {
+      const pts = zone === 'porch' ? CONFIG.delivery.porch : CONFIG.delivery.yard;
+      if (zone === 'porch') this.stats.porch++; else this.stats.yard++;
+      house.setStatus('delivered');
+      house.delivered++;
+      play('scannerBeep');
+      this.deliveryPoints(pts, at, zone === 'porch' ? 'Porch drop!' : 'Yard drop', zone === 'porch' ? 'deliver big' : 'deliver');
+      if (zone === 'porch') this.particles.burst('confetti', tmp2.copy(p.pos).setY(p.pos.y + 0.6), 18, { speed: 3, up: 5 });
+    } else if (house.status === 'delivered') {
+      this.stats.duplicate++;
+      this.popups.add('Already delivered', at, 'meh');
+    } else {
+      this.stats.wrong++;
+      play('buzzer', { vol: 0.6 });
+      this.deliveryPoints(CONFIG.delivery.wrongHouse, at, `Wrong house (#${house.address})`, 'bad');
+    }
+  }
+
+  shatterFragile(p, forcedZone = null, forcedHouse = null) {
+    if (!p.def.fragile || p.shattered) return false;
+    p.shattered = true;
+    p.evaluated = true;
+    this.recordThrow(p);
+    play('glass', { pos: p.pos, vol: 0.8 });
+    this.particles.burst('glass', p.pos, 20, { speed: 4, up: 4 });
+    p.mesh.scale.set(1.15, 0.55, 1.1);
+    p.squash = 0;
+    const { house, zone } = forcedZone ? { house: forcedHouse, zone: forcedZone } : this.classify(p.pos);
+    const at = tmp.copy(p.pos).setY(p.pos.y + 1.4);
+    if (zone === 'porch' && house && (house.status === 'order' || house.status === 'missed')) {
+      this.stats.porch++; this.stats.fragileDelivered++;
+      house.setStatus('delivered'); house.delivered++;
+      play('scannerBeep');
+      this.deliveryPoints(CONFIG.delivery.porch * 2, at, 'FRAGILE on porch! (contents unverified)', 'deliver big');
+    } else {
+      if (house && zone && house.status !== 'order') this.stats.wrong++;
+      else this.stats.lost++;
+      this.deliveryPoints(CONFIG.delivery.wrongHouse * 2, at, 'FRAGILE mishandled', 'bad');
+      this.chaos('fragile', tmp2.copy(p.pos).setY(p.pos.y + 2.2), house);
+    }
+    return true;
+  }
+
+  onImpact(p, kind, impact, info) {
+    const heavy = p.type === 'large';
+    const vol = Math.min(1, impact / 12);
+    if (p.def.fragile && !p.shattered) {
+      if (kind === 'ground') this.shatterFragile(p);
+      else this.shatterFragile(p, 'elsewhere', info.house);
+      return;
+    }
+    if (kind === 'ground') {
+      if (p.type === 'envelope') play('thud', { pos: p.pos, vol: vol * 0.4 });
+      else play(heavy ? 'thudHeavy' : 'thud', { pos: p.pos, vol });
+      if (impact > 4) this.particles.burst('dust', tmp.copy(p.pos).setY(0.1), heavy ? 7 : 4, { speed: 2, up: 0.8, life: 0.8 });
+      if (heavy && impact > 7) { this.particles.burst('cardboard', p.pos, 4, { speed: 3, up: 3 }); if (p.pos.distanceTo(this.van.pos) < 30) this.addShake(0.12); }
+    } else if (kind === 'door') {
+      play('thudHeavy', { pos: p.pos, vol: 0.9 });
+      if (!p.doorKnocked) { p.doorKnocked = true; this.popups.add('*knock knock*', tmp.copy(p.pos).setY(p.pos.y + 1), 'meh', { life: 1 }); }
+    } else {
+      play('thud', { pos: p.pos, vol: vol * 0.8 });
+    }
+  }
+
+  onWindow(p, house, i) {
+    const w = L.windows[i];
+    const pos = house.toWorld(w.x, (w.y0 + w.y1) / 2, L.body.z0);
+    if (!house.brokenWindows[i]) {
+      house.brokenWindows[i] = true;
+      const wm = house.group.userData.parts.windows?.[i];
+      if (wm?.material) { wm.material = wm.material.clone(); wm.material.map = brokenWindowTexture(); wm.material.needsUpdate = true; }
+      play('glass', { pos });
+      this.particles.burst('glass', pos, 26, { speed: 4, up: 3, dir: house.dirToWorld(0, -1, tmp2) });
+      this.chaos('window', tmp.copy(pos).setY(pos.y + 1.5), house);
+    } else {
+      play('crunch', { pos, vol: 0.6 });
+    }
+    if (p.stray) return;
+    p.evaluated = true;
+    this.recordThrow(p);
+    const at = tmp.copy(pos).setY(pos.y + 2.6);
+    if (p.def.fragile) { p.shattered = false; this.shatterFragile(p, 'window', house); return; }
+    if (house.status === 'order' || house.status === 'missed') {
+      this.stats.window++;
+      house.setStatus('delivered'); house.delivered++;
+      play('scannerBeep');
+      this.deliveryPoints(CONFIG.delivery.window, at, 'Delivered... inside', 'deliver');
+    } else if (house.status === 'delivered') {
+      this.stats.duplicate++;
+    } else {
+      this.stats.wrong++;
+      this.deliveryPoints(CONFIG.delivery.wrongHouse, at, `Wrong house (#${house.address})`, 'bad');
+    }
+  }
+
+  onRoof(p, house) {
+    play('thud', { pos: p.pos, vol: 0.8 });
+    house.roofPackages++;
+    this.particles.burst('dust', p.pos, 3, { speed: 1, up: 0.5, life: 0.7 });
+    this.chaos('roof', tmp.copy(p.pos).setY(p.pos.y + 1.5), house);
+    if (p.def.fragile && !p.shattered) { this.shatterFragile(p, 'roof', house); return; }
+    if (!p.stray && !p.evaluated) { p.evaluated = true; this.recordThrow(p); }
+  }
+
+  onProp(p, b) {
+    const speed = p.speed;
+    if (p.def.fragile && !p.shattered) this.shatterFragile(p, 'elsewhere', b.house);
+    if (b.broken) return;
+    if (b.type !== 'flowerbed' && speed < 2.2 && p.type === 'envelope') { play('thud', { pos: p.pos, vol: 0.3 }); return; }
+    if (b.type !== 'flowerbed' && speed < 1.6) return;
+    b.broken = true;
+    this.breakProp(b, p);
+  }
+
+  breakProp(b, p) {
+    const pivot = b.parts?.pivot;
+    const yaw = b.group.rotation.y;
+    const vx = p.vel.x, vz = p.vel.z;
+    let lx = vx * Math.cos(yaw) - vz * Math.sin(yaw), lz = vx * Math.sin(yaw) + vz * Math.cos(yaw);
+    const ll = Math.hypot(lx, lz) || 1; lx /= ll; lz /= ll;
+    const at = tmp.copy(b.pos).setY(b.y1 + 1.2);
+    const topple = (angle, dur, extra) => {
+      if (!pivot) return;
+      this.hood.animate(dur, (k) => {
+        const e = k < 1 ? 1 - Math.pow(1 - k, 3) : 1;
+        const bounce = Math.sin(k * Math.PI * 3) * (1 - k) * 0.15;
+        pivot.rotation.x = (angle * e + bounce) * lz;
+        pivot.rotation.z = -(angle * e + bounce) * lx;
+        extra?.(k);
+      });
+    };
+    switch (b.type) {
+      case 'mailbox':
+        play('crunch', { pos: b.pos, vol: 0.9 }); play('thud', { pos: b.pos, vol: 0.6 });
+        topple(0.55, 0.45);
+        if (b.parts.flag) b.parts.flag.rotation.x = -1.2;
+        this.particles.burst('paint', tmp2.copy(b.pos).setY(1.2), 8, { speed: 2.5, up: 3 });
+        this.chaos('mailbox', at, b.house);
+        break;
+      case 'flowerpot':
+        play('crunch', { pos: b.pos }); play('thud', { pos: b.pos, vol: 0.5 });
+        topple(Math.PI / 2, 0.5);
+        this.particles.burst('dirt', tmp2.copy(b.pos).setY(b.y0 + 0.5), 22, { speed: 3, up: 3.5 });
+        this.particles.burst('leaf', tmp2.copy(b.pos).setY(b.y0 + 0.8), 10, { speed: 2, up: 3 });
+        this.particles.burst('dust', tmp2.copy(b.pos).setY(b.y0 + 0.3), 5, { speed: 1.5, up: 0.6, life: 0.9 });
+        this.spillDirt(b.pos.x + p.vel.x * 0.05, b.y0, b.pos.z + p.vel.z * 0.05);
+        this.chaos('flowerpot', at, b.house);
+        break;
+      case 'gnome':
+        play('crunch', { pos: b.pos, vol: 0.6 });
+        topple(Math.PI / 2, 0.55);
+        this.particles.burst('paint', tmp2.copy(b.pos).setY(0.5), 6, { speed: 2, up: 3 });
+        this.chaos('gnome', at, b.house);
+        break;
+      case 'trashcan': {
+        play('thudHeavy', { pos: b.pos }); play('crunch', { pos: b.pos, vol: 0.7 });
+        const lid = b.parts.lid;
+        topple(Math.PI / 2, 0.5, (k) => { if (lid) { lid.position.y = 1.08 + Math.sin(k * Math.PI) * 1.2; lid.rotation.x = k * 4; } });
+        this.particles.burst('trash', tmp2.copy(b.pos).setY(0.7), 18, { speed: 3.5, up: 3, dir: tmp.set(p.vel.x, 0, p.vel.z).normalize() });
+        this.chaos('trashcan', tmp.copy(b.pos).setY(b.y1 + 1.2), b.house);
+        break;
+      }
+      case 'flowerbed': {
+        play('thud', { pos: b.pos, vol: 0.4 });
+        const f = b.parts.flowers;
+        if (f) this.hood.animate(0.3, (k) => { f.scale.y = 1 - 0.8 * k; });
+        this.particles.burst('leaf', tmp2.copy(p.pos).setY(0.4), 16, { speed: 2.5, up: 3 });
+        this.particles.burst('dirt', tmp2.copy(p.pos).setY(0.3), 8, { speed: 2, up: 2.5 });
+        this.chaos('flowerbed', at, b.house);
+        break;
+      }
+      case 'fence':
+        play('crunch', { pos: p.pos, vol: 1 });
+        topple(1.25, 0.5);
+        this.particles.burst('paint', tmp2.copy(p.pos).setY(0.6), 10, { speed: 3, up: 2.5 });
+        this.chaos('fence', tmp.copy(p.pos).setY(2), b.house);
+        break;
+    }
+  }
+
+  spillDirt(x, y, z) {
+    const m = new THREE.Mesh(new THREE.CircleGeometry(0.6 + Math.random() * 0.3, 9), mat('#4a2f1b'));
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(x, y + 0.03, z);
+    m.receiveShadow = true;
+    this.scene.add(m);
+  }
+
+  onCar(p, car, info) {
+    if (p.def.fragile && !p.shattered) this.shatterFragile(p, 'elsewhere', null);
+    if (info.speed < 3) { play('thud', { pos: p.pos, vol: 0.4 }); return; }
+    const pos = tmp.copy(car.pos).setY(3);
+    const house = this.classify(car.pos).house || this.nearestHouse(car.pos);
+    play('crunch', { pos: car.pos, vol: 1 });
+    play('thud', { pos: car.pos, vol: 0.8 });
+    this.particles.burst('paint', tmp2.copy(p.pos), 6, { speed: 2.5, up: 2.5 });
+    if (info.zone === 'windshield' && car.crack()) {
+      play('glass', { pos: car.pos, vol: 0.6 });
+      this.particles.burst('glass', tmp2.copy(p.pos), 12, { speed: 2.5, up: 2.5 });
+      this.chaos('windshield', pos, house);
+    } else if (car.dents < 5) {
+      car.dent(info.lx, info.lz, info.y, info.zone !== 'side');
+      this.chaos('carDent', pos, house);
+    }
+    if (car.kind === 'parked') {
+      if (car.startAlarm()) this.chaos('carAlarm', tmp.copy(car.pos).setY(4), house);
+    } else if (car.honk(1)) {
+      this.stats.honks++;
+      this.popups.add('HONK!', tmp.copy(car.pos).setY(2.6), 'honk', { life: 1 });
+    }
+  }
+
+  nearestHouse(pos) {
+    let best = null, bd = Infinity;
+    for (const h of this.hood.housesNear(pos.x, pos.z, 20)) {
+      const d = h.origin.distanceToSquared(pos);
+      if (d < bd) { bd = d; best = h; }
+    }
+    return best;
+  }
+
+  onPed(p, ped) {
+    if (p.def.fragile && !p.shattered) this.shatterFragile(p, 'elsewhere', null);
+    ped.hit(p.vel, this.van);
+    play('oof', { pos: ped.pos });
+    play('thud', { pos: ped.pos, vol: 0.7 });
+    this.particles.burst('dust', tmp.copy(ped.pos).setY(1), 5, { speed: 2, up: 1, life: 0.8 });
+    this.chaos('pedestrian', tmp.copy(ped.pos).setY(2.8), ped.house);
+    if (ped.pos.distanceTo(this.van.pos) < 30) this.addShake(0.1);
+  }
+
+  onNearMiss(p, ped) {
+    if (ped.state !== 'normal') return;
+    ped.startle();
+    this.chaos('nearMiss', tmp.copy(ped.pos).setY(2.6), ped.house);
+  }
+
+  // ── main update ───────────────────────────────────────────────────────────
+  update(realDt, render = true) {
+    realDt = Math.min(realDt, 1 / 20);
+    if (this.slowmo > 0) { this.slowmo -= realDt; this.timeScale += (0.28 - this.timeScale) * Math.min(1, realDt * 20); }
+    else this.timeScale += (1 - this.timeScale) * Math.min(1, realDt * 6);
+    const dt = realDt * this.timeScale;
+    this.time += dt;
+    const playing = this.state === 'playing' || this.state === 'ending';
+
+    if (playing) {
+      this.throwCd = Math.max(0, this.throwCd - dt);
+      const prevS = this.van.s;
+      this.van.update(dt);
+      if (Math.floor(this.van.s / this.route.length) > Math.floor(prevS / this.route.length)) {
+        this.stats.loops++;
+        this.assignOrders(false);
+      }
+      this.checkRouteEvents();
+      this.checkMissed();
+      setEngine(this.van.speed);
+      if (this.hintT > 0) { this.hintT -= dt; if (this.hintT <= 0) this.hud.setHint(''); }
+    }
+    setListener(this.van.pos.x, this.van.pos.z);
+
+    this.traffic.update(dt, this.time, this.van, this.state === 'playing');
+    this.peds.update(dt, this.time, this.van);
+    this.packages.update(dt);
+    this.particles.update(dt);
+    this.hood.update(dt, this.time);
+    this.combo.update(dt);
+    this.popups.update(realDt);
+    this.hud.setScores(this.stats.deliveryScore, this.stats.chaosScore);
+    this.hud.setCombo(this.combo.count, this.combo.timer / CONFIG.combo.window, this.combo.multiplier);
+
+    if (this.state === 'playing' && this.endT >= 0) {
+      this.endT += dt;
+      if (this.endT > 1.4) {
+        this.state = 'ending';
+        this.endT = 0;
+        this.van.stopping = true;
+        play('screech', { vol: 1, arg: 1.4 });
+        this.addShake(0.5);
+      }
+    } else if (this.state === 'ending') {
+      this.endT += dt;
+      const settled = this.packages.active.length === 0;
+      if ((this.van.speed < 0.3 && settled && this.endT > 2.2) || this.endT > 8) this.finish();
+    }
+
+    this.updatePreview();
+    this.placeCamera(false, realDt);
+    if (render) this.renderer.render(this.scene, this.camera);
+  }
+
+  // Debug/testing helper: advance the simulation without rendering.
+  simulate(seconds, step = 1 / 60) {
+    for (let t = 0; t < seconds; t += step) this.update(step, false);
+  }
+
+  checkRouteEvents() {
+    const v = this.van;
+    for (const s of this.hood.bumps) {
+      if (v.crossed(s)) {
+        v.kick(-2.8);
+        this.addShake(0.4);
+        play('bump', { vol: 0.9 });
+        if (Math.random() < 0.45 && this.state === 'playing') {
+          const pos = v.group.localToWorld(new THREE.Vector3((Math.random() - 0.5) * 1.2, 3.4, -2.6));
+          const vel = v.vel.clone().multiplyScalar(0.85).addScaledVector(v.fwd, -2).add(new THREE.Vector3((Math.random() - 0.5) * 2, 2.5, (Math.random() - 0.5) * 2));
+          const p = this.packages.spawn(Math.random() < 0.7 ? 'medium' : 'large', pos, vel, { stray: true });
+          p.ang.set(4, 0, 2);
+          this.popups.add('Box fell off. Oh well.', tmp.copy(pos).setY(5), 'meh');
+        }
+      }
+    }
+    for (const sign of this.hood.stopSigns) {
+      if (v.crossed(sign.s) && this.state === 'playing') {
+        this.chaos('stopSign', tmp.copy(sign.group.position).setY(3.5), null);
+        if (sign.group.userData.parts?.sign) {
+          const sg = sign.group;
+          this.hood.animate(0.8, (k) => { sg.rotation.z = Math.sin(k * 20) * 0.2 * (1 - k); });
+        }
+      }
+    }
+  }
+
+  checkMissed() {
+    if (this.state !== 'playing') return;
+    for (const h of this.hood.houses) {
+      if (h.status !== 'order') continue;
+      const d = this.route.delta(h.s, this.van.s);
+      if (d > 24 && d < 70) {
+        // give packages still in flight a moment to arrive
+        const pending = this.packages.list.some((p) => (p.state === 'flying' || p.state === 'ground') && !p.stray && p.pos.distanceTo(h.origin) < 35);
+        if (pending && d < 45) continue;
+        h.setStatus('missed');
+        this.stats.missed++;
+        this.stats.deliveryScore += CONFIG.delivery.missed;
+        play('buzzer', { vol: 0.35 });
+        this.popups.add(`Missed #${h.address} ${CONFIG.delivery.missed}`, h.toWorld(0, 8, 24), 'bad', { life: 1.8 });
+      }
+    }
+  }
+
+  finish() {
+    if (this.state === 'report') return;
+    for (const p of this.packages.list) if (!p.evaluated && p.state !== 'gone') this.evaluate(p);
+    this.state = 'report';
+    this.stats.endTime = performance.now();
+    stopEngine();
+    this.traffic.stopAllAlarms();
+    this.hud.setHint('');
+    this.onShiftOver?.(this.stats);
+  }
+
+  // ── camera ────────────────────────────────────────────────────────────────
+  placeCamera(snap, dt = 0.016) {
+    const v = this.van;
+    const yawOff = 0.7; // ~40° to the right of the van's heading
+    const dir = tmp.copy(v.fwd).multiplyScalar(Math.cos(yawOff)).addScaledVector(v.right, Math.sin(yawOff));
+    const reportView = this.state === 'report';
+    const back = reportView ? 16 : 11, up = reportView ? 12 : 8.5, side = reportView ? 4 : 3.2;
+    // sit behind the van, a little to the passenger side, so the open door and the houses are both in view
+    const desired = tmp2.copy(v.pos).addScaledVector(v.fwd, -back).addScaledVector(v.right, side).add(new THREE.Vector3(0, up, 0));
+    if (!this.camPos) { this.camPos = desired.clone(); this.camLook = v.pos.clone(); }
+    const k = snap ? 1 : 1 - Math.exp(-3.2 * dt);
+    this.camPos.lerp(desired, k);
+    const look = new THREE.Vector3().copy(v.pos).addScaledVector(dir, 11).setY(1.0);
+    this.camLook.lerp(look, snap ? 1 : 1 - Math.exp(-5 * dt));
+    this.camera.position.copy(this.camPos);
+    if (this.shake > 0) {
+      const s = this.shake * this.shake * 0.6;
+      this.camera.position.x += (Math.random() - 0.5) * s;
+      this.camera.position.y += (Math.random() - 0.5) * s;
+      this.camera.position.z += (Math.random() - 0.5) * s;
+      this.shake = Math.max(0, this.shake - dt * 2.2);
+    }
+    this.camera.lookAt(this.camLook);
+    // keep the shadow camera centred on the action
+    this.sun.position.copy(v.pos).add(this.sunOffset);
+    this.sun.target.position.copy(v.pos).addScaledVector(dir, 12);
+  }
+}
