@@ -35,6 +35,18 @@ export const MODEL_OVERRIDES = {
   trashcan: null,
   tree: null,
   stopSign: null,
+  // the bigger world (see src/assets/cityModels.js)
+  shop: null,         // lot-space model like house (CONFIG.cityLot). parts: window_0, window_1, door
+  apartment: null,    // same as shop, taller
+  tower: null,        // skyline filler, opts { w, d, h }; scale is applied by the builder
+  trafficLight: null, // on the right curb, arm reaching over the road toward -X. parts: sign (wobbles)
+  newsBox: null,      // parts: pivot
+  sandwichBoard: null,// parts: pivot
+  cafeTable: null,    // parts: pivot
+  planter: null,      // parts: pivot
+  streetLamp: null,
+  boat: null,
+  bridgeTower: null,
 };
 
 export const SOUND_OVERRIDES = {

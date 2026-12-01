@@ -5,13 +5,14 @@ export const CONFIG = {
   totalPackages: 60,
 
   world: {
-    halfW: 210,        // half width of the rectangular delivery loop (x)
-    halfH: 130,        // half height of the loop (z)
-    roadHalf: 8,       // half width of every road, curb to curb
+    roadHalf: 8,       // half width of a suburban road, curb to curb
     sidewalkOuter: 10, // distance from road centre to the outer edge of the sidewalk
-    laneOffset: 3,     // right-lane centre, measured from the road centreline
-    cornerRadius: 14,
-    crossExtend: 90,   // how far the cross streets run past the loop
+    // Lane centres to the right of the route centreline (the van's direction of
+    // travel). Oncoming lanes are the negatives. Every road has 2 lanes each way.
+    lanes: [1.9, 5.5],
+    laneOffset: 5.5,   // the van's default lane (the curb lane)
+    cornerRadius: 22,
+    viewDistance: 340, // world chunks further than this from the van are hidden
   },
 
   // House lot layout, in "lot space": x runs along the street, z is the
@@ -28,6 +29,31 @@ export const CONFIG = {
     door: { x: 0, w: 1.5, h: 2.4 },
     yardZ0: 10,
     backZ: 31,
+    walkZ: [8.6, 9.7],   // sidewalk band pedestrians use
+    pedChance: 0.55,     // pedestrians spawned per lot
+    orderChance: 0.42,   // chance a lot is a customer when orders are dealt
+  },
+
+  // Downtown lots: shops and apartment blocks on wider streets with a parking
+  // lane and a deep sidewalk. Same collider shape as a house (doorstep instead
+  // of a porch, flat roof) so packages, scoring and auto-aim treat them alike.
+  cityLot: {
+    width: 21,
+    roadHalf: 10.5,
+    sidewalkOuter: 16,
+    porch: { x0: -1.9, x1: 1.9, z0: 15.0, z1: 16.6, h: 0.22 },
+    body: { x0: -9.8, x1: 9.8, z0: 16.6, z1: 33, h: 8 },
+    roof: { x0: -9.8, x1: 9.8, z0: 16.6, z1: 33, ridge: 8.02 },
+    windows: [
+      { x: -5.6, w: 5.2, y0: 0.6, y1: 3.1 },
+      { x: 5.6, w: 5.2, y0: 0.6, y1: 3.1 },
+    ],
+    door: { x: 0, w: 1.9, h: 2.7 },
+    yardZ0: 10.5,
+    backZ: 34,
+    walkZ: [11.6, 14.4],
+    pedChance: 1.5,
+    orderChance: 0.3,
   },
 
   van: {
@@ -87,6 +113,11 @@ export const CONFIG = {
     fragile:    { pts: 30, cost: 899, label: 'Fragile: was fragile' },
     nearMiss:   { pts: 10, cost: 0, label: 'Near miss!' },
     stopSign:   { pts: 10, cost: 0, label: 'Stop sign: ignored' },
+    redLight:   { pts: 15, cost: 0, label: 'Red light: ignored' },
+    newsBox:    { pts: 25, cost: 260, label: 'Newspaper box: toppled' },
+    sandwichBoard: { pts: 20, cost: 90, label: 'Sidewalk sign: flattened' },
+    cafeTable:  { pts: 30, cost: 310, label: 'Cafe table: upended' },
+    planter:    { pts: 20, cost: 140, label: 'Planter: toppled' },
   },
 };
 

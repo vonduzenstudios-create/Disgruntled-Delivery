@@ -44,7 +44,7 @@ const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
 // Merge many small boxes into one mesh (one draw call). Each part: [w,h,d,x,y,z,color]
 const vcMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 });
-function mergedBoxes(parts, material = vcMat) {
+export function mergedBoxes(parts, material = vcMat) {
   const c = new THREE.Color();
   const geos = parts.map(([w, h, d, x, y, z, color]) => {
     const g = new THREE.BoxGeometry(w, h, d);

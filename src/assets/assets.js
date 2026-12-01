@@ -4,7 +4,10 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MODEL_OVERRIDES } from './manifest.js';
-import { builders } from './procedural.js';
+import { builders as baseBuilders } from './procedural.js';
+import { cityBuilders } from './cityModels.js';
+
+const builders = { ...baseBuilders, ...cityBuilders };
 
 const loaded = {};
 

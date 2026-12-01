@@ -24,13 +24,14 @@ export class Pedestrian {
     this.hitDir = new THREE.Vector3(1, 0, 0);
     this.lastHit = -10;
     this.time = 0;
+    const walk = house.lot?.walkZ || [8.6, 9.7];
     if (kind === 'mail') {
       this.along = house.along - 2.4;
-      this.z = 9.7;
+      this.z = walk[1];
       this.speed = 0;
     } else {
       this.along = house.along + (Math.random() - 0.5) * 20;
-      this.z = kind === 'jogger' ? 8.6 : 9.2;
+      this.z = kind === 'jogger' ? walk[0] : walk[0] + (walk[1] - walk[0]) * (0.4 + Math.random() * 0.6);
       this.speed = kind === 'jogger' ? 3.4 + Math.random() : 1.1 + Math.random() * 0.4;
       this.dirSign = Math.random() < 0.5 ? 1 : -1;
       this.min = house.along - 30; this.max = house.along + 30;
@@ -48,6 +49,12 @@ export class Pedestrian {
     this.stars.visible = false;
     scene.add(this.stars);
     this.place();
+  }
+
+  setVisible(v) {
+    this.group.visible = v;
+    if (this.dog) { this.dog.visible = v; this.leash.visible = v; }
+    if (!v) this.stars.visible = false;
   }
 
   get height() { return this.state === 'tumble' || this.state === 'dazed' ? 0.9 : 1.85; }
@@ -237,18 +244,27 @@ export class Pedestrians {
     this.scene = scene;
     this.list = [];
     const kinds = ['walker', 'jogger', 'dog', 'mail', 'mail', 'jogger', 'dog'];
-    hood.houses.forEach((h, i) => {
-      if (i % 2 === 0 || Math.random() < 0.15) {
-        const kind = kinds[Math.floor(Math.random() * kinds.length)];
-        this.list.push(new Pedestrian(scene, kind, h));
+    const cityKinds = ['walker', 'walker', 'walker', 'jogger', 'dog'];
+    hood.houses.forEach((h) => {
+      // busier sidewalks downtown: lot.pedChance is the expected count per lot
+      let n = h.lot?.pedChance ?? 0.55;
+      while (n > 0) {
+        if (Math.random() < Math.min(1, n)) {
+          const list = h.district === 'city' ? cityKinds : kinds;
+          this.list.push(new Pedestrian(scene, list[Math.floor(Math.random() * list.length)], h));
+        }
+        n -= 1;
       }
     });
   }
   update(dt, time, van) {
     for (const p of this.list) {
       const dx = p.pos.x - van.pos.x, dz = p.pos.z - van.pos.z;
-      // far-away pedestrians only animate cheaply
-      if (dx * dx + dz * dz > 120 * 120 && p.state === 'normal') { p.time = time; continue; }
+      // far-away pedestrians only animate cheaply, and very far ones aren't drawn
+      const d2 = dx * dx + dz * dz;
+      const show = d2 < 260 * 260;
+      if (p.group.visible !== show) p.setVisible(show);
+      if (d2 > 120 * 120 && p.state === 'normal') { p.time = time; continue; }
       p.update(dt, time, van);
     }
   }
