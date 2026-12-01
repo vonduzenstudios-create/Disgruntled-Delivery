@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Disgruntled Delivery</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;700&family=Share+Tech+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="popups"></div>
+  <div id="flash"></div>
+
+  <!-- HUD: styled like a handheld delivery scanner -->
+  <div id="hud" class="hidden">
+    <div class="scanner pkg-panel">
+      <div class="scanner-top"><span data-logo></span><span class="led"></span></div>
+      <div class="lbl">PKGS LEFT</div>
+      <div class="big" id="pkg-count">60</div>
+      <div class="bar"><div id="pkg-bar"></div></div>
+      <div class="lbl small">UP NEXT</div>
+      <div class="next" id="next-pkg">Medium Box</div>
+    </div>
+
+    <div class="scores">
+      <div class="scanner score delivery"><div class="lbl">DELIVERY SCORE</div><div class="val" id="delivery-score">0</div><div class="sub">what corporate cares about</div></div>
+      <div class="scanner score chaos"><div class="lbl">CHAOS SCORE</div><div class="val" id="chaos-score">0</div><div class="sub">what you care about</div></div>
+      <div class="combo"><div class="combo-fill" id="combo-fill"></div><div class="combo-label" id="combo-label">COMBO</div></div>
+    </div>
+
+    <div class="scanner morale">
+      <div class="lbl">DRIVER MORALE</div>
+      <div id="morale-face"></div>
+      <div class="morale-label" id="morale-label">Dead Inside</div>
+    </div>
+
+    <div id="hint" class="hint hidden"></div>
+    <div id="combo-banner" class="combo-banner"></div>
+    <button id="mute-btn" class="mute" title="Mute">🔊</button>
+  </div>
+
+  <!-- Title screen -->
+  <div id="title" class="screen">
+    <div class="title-card">
+      <div class="title-logo" data-logo></div>
+      <h1>Disgruntled Delivery</h1>
+      <p class="tagline">Welcome to the Zone.</p>
+      <p class="pitch">End of shift. Van's overstuffed. You've stopped caring. The van drives itself. You just throw.</p>
+      <button id="clockin-btn" class="btn-primary" disabled>Clock In</button>
+      <p class="controls"><b>Flick the mouse to throw. Harder flick = farther throw.</b><br/>Press, drag, release. Flick up for a lob, sideways for a line drive. Packages keep the van's speed, so lead your throws.</p>
+      <div id="loading">Loading the van…</div>
+    </div>
+  </div>
+
+  <!-- Shift Report -->
+  <div id="report-wrap" class="screen hidden">
+    <div id="report" class="report"></div>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
